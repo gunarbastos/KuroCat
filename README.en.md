@@ -141,7 +141,7 @@ Supports **Ubuntu 20.04+ / Debian 11+ / Deepin / UOS / Kylin / Arch / Fedora**:
 <details>
 <summary>❓ Linux / Wayland / Build from Source</summary>
 
-- **Wayland sessions**: Run `sudo usermod -aG input $USER` once and re-login to enable kernel-level `evdev` capture.
+- **Wayland sessions**: Run `sudo usermod -aG input $USER` once and re-login to enable kernel-level `evdev` capture. Without it, pointer tracking is limited to X11/XWayland windows and will stop over native Wayland apps or the empty desktop.
 - **Native KDE/Wayland tray menu**: install the AppIndicator runtime (`sudo dnf install libayatana-appindicator-gtk3` on Fedora/Nobara, or `sudo apt install libayatana-appindicator3-1` on Debian/Ubuntu). KuroCat falls back to the legacy tray API when it is unavailable.
 - **Kylin blocks `.deb` install?** Set *Security Center → App Protection / Execution Control* to Warn or Off, or use `install.sh`.
 - **Build from source (including LoongArch)**:

@@ -142,7 +142,7 @@ cmake -B build && cmake --build build --config Release
 <details>
 <summary>❓ Linux / Wayland / 龙芯源码编译说明</summary>
 
-- **Wayland 会话**：执行一次 `sudo usermod -aG input $USER` 并重新登录即可启用 `evdev` 内核级监听。
+- **Wayland 会话**：执行一次 `sudo usermod -aG input $USER` 并重新登录即可启用 `evdev` 内核级监听；否则鼠标跟踪仅限 X11/XWayland 窗口，在原生 Wayland 应用或空桌面上会停止。
 - **KDE/Wayland 原生托盘菜单**：安装 AppIndicator 运行库（Fedora/Nobara：`sudo dnf install libayatana-appindicator-gtk3`；Debian/Ubuntu：`sudo apt install libayatana-appindicator3-1`）。缺少该库时 KuroCat 会自动回退旧托盘接口。
 - **麒麟安装被拦截**：「安全中心 → 应用保护 / 应用执行控制」设为「警告」或「关闭」，或改用免密码 `install.sh`。
 - **性能优化**：默认采用省电自适应帧率（30 / 20 / 10 fps），低配设备建议保持关闭菜单中的「高帧率 60fps」。

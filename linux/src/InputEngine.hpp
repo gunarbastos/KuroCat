@@ -58,6 +58,7 @@ public:
 
     std::atomic<bool> isXI2Active{false};
     std::atomic<bool> isEvdevActive{false};
+    std::atomic<bool> isEvdevPointerActive{false};
 
     std::function<void(PhysicalKey)> onKeyDown;
     std::function<void(PhysicalKey)> onKeyUp;
@@ -78,6 +79,12 @@ public:
     }
 
     std::string statusText() const {
+        if (waylandSession_ && !isEvdevPointerActive) {
+            if (isXI2Active || isEvdevActive) {
+                return "⚠️ Wayland 全局鼠标需 input 组权限 (当前仅 XWayland 窗口)";
+            }
+            return "⚠️ Wayland 需加入 input 组以全局监听";
+        }
         if (isEvdevActive && isXI2Active) return "🟢 硬件全状态监听中 (evdev + XInput2)";
         if (isEvdevActive) return "🟢 内核硬件监听中 (evdev Wayland/X11)";
         if (isXI2Active) return "🟢 全局原始监听中 (XInput2 打字/游戏)";
@@ -168,7 +175,7 @@ public:
             for (PhysicalKey k : stale) forceReleaseKey(k);
         }
 
-        bool checkEvMouse = isEvdevActive && evHwOk && (now - evStamp < 1.2);
+        bool checkEvMouse = isEvdevPointerActive && evHwOk && (now - evStamp < 1.2);
         bool checkXiMouse = !checkEvMouse && isXI2Active && xiHwOk && (now - xiStamp < 1.2);
         if (checkEvMouse || checkXiMouse) {
             int hwMask = checkEvMouse ? evMouseMask : xiMouseMask;
@@ -188,13 +195,16 @@ public:
             if (hasXCursor) cur = { xCursorX, xCursorY };
             else if (hasFallbackCursor) cur = { fallbackCursorX, fallbackCursorY };
         } else {
-            const float moveX = isEvdevActive ? evdevDx : relDx;
-            const float moveY = isEvdevActive ? evdevDy : relDy;
+            // Opening any evdev keyboard/controller is not evidence that we can read the
+            // mouse. Prefer kernel motion only when an accessible REL_X/REL_Y device exists;
+            // otherwise retain the partial XWayland raw-motion fallback.
+            const Pt motion = WaylandCursorTracker::chooseRelativeMotion(
+                isEvdevPointerActive.load(), Pt{evdevDx, evdevDy}, Pt{relDx, relDy});
             cur = waylandCursor_.update(
                 localCursor,
                 hasFallbackCursor ? std::optional<Pt>(Pt{fallbackCursorX, fallbackCursorY}) : std::nullopt,
                 hasXCursor ? std::optional<Pt>(Pt{xCursorX, xCursorY}) : std::nullopt,
-                Pt{moveX, moveY});
+                motion);
             cursorPositionExact_ = waylandCursor_.exact();
         }
 
@@ -596,8 +606,27 @@ private:
         return (evBits[EV_KEY / (8 * sizeof(unsigned long))] & (1UL << (EV_KEY % (8 * sizeof(unsigned long))))) != 0;
     }
 
+    static bool hasEvRelativePointer(int fd) {
+        unsigned long evBits[(EV_MAX / (8 * sizeof(unsigned long))) + 1] = {0};
+        if (ioctl(fd, EVIOCGBIT(0, sizeof(evBits)), evBits) < 0) return false;
+        if ((evBits[EV_REL / (8 * sizeof(unsigned long))] &
+             (1UL << (EV_REL % (8 * sizeof(unsigned long))))) == 0) return false;
+
+        unsigned long relBits[(REL_MAX / (8 * sizeof(unsigned long))) + 1] = {0};
+        if (ioctl(fd, EVIOCGBIT(EV_REL, sizeof(relBits)), relBits) < 0) return false;
+        auto hasRel = [&](unsigned bit) {
+            return (relBits[bit / (8 * sizeof(unsigned long))] &
+                    (1UL << (bit % (8 * sizeof(unsigned long))))) != 0;
+        };
+        return hasRel(REL_X) && hasRel(REL_Y);
+    }
+
     void runEvdevLoop() {
-        std::vector<int> fds;
+        struct EvdevFd {
+            int fd = -1;
+            bool hasRelativePointer = false;
+        };
+        std::vector<EvdevFd> devices;
         DIR* dir = opendir("/dev/input");
         if (dir) {
             struct dirent* ent = nullptr;
@@ -606,18 +635,21 @@ private:
                 std::string path = std::string("/dev/input/") + ent->d_name;
                 int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK);
                 if (fd >= 0) {
-                    if (hasEvKeyBit(fd)) fds.push_back(fd);
+                    const bool pointer = hasEvRelativePointer(fd);
+                    if (hasEvKeyBit(fd) || pointer) devices.push_back({fd, pointer});
                     else close(fd);
                 }
             }
             closedir(dir);
         }
 
-        if (fds.empty()) return;
+        if (devices.empty()) return;
         isEvdevActive = true;
+        isEvdevPointerActive = std::any_of(devices.begin(), devices.end(),
+            [](const EvdevFd& dev) { return dev.hasRelativePointer; });
 
-        std::vector<struct pollfd> pfds(fds.size());
-        for (size_t i = 0; i < fds.size(); ++i) pfds[i] = { fds[i], POLLIN, 0 };
+        std::vector<struct pollfd> pfds(devices.size());
+        for (size_t i = 0; i < devices.size(); ++i) pfds[i] = { devices[i].fd, POLLIN, 0 };
 
         double lastEvdevSync = -10.0;
         while (running_) {
@@ -629,9 +661,9 @@ private:
                 int mMask = 0;
                 constexpr size_t keyBytes = (KEY_MAX / 8) + 1;
                 uint8_t keyBits[keyBytes];
-                for (int fd : fds) {
+                for (const EvdevFd& dev : devices) {
                     std::memset(keyBits, 0, sizeof(keyBits));
-                    if (ioctl(fd, EVIOCGKEY(sizeof(keyBits)), keyBits) < 0) continue;
+                    if (ioctl(dev.fd, EVIOCGKEY(sizeof(keyBits)), keyBits) < 0) continue;
                     auto isSet = [&](unsigned code) -> bool {
                         return code < KEY_MAX && (keyBits[code >> 3] & (1u << (code & 7))) != 0;
                     };
@@ -673,7 +705,7 @@ private:
                             PhysicalKey pk = mapLinuxEvdevKey(ev.code);
                             pushKey(pk, isDown, true);
                         }
-                    } else if (ev.type == EV_REL) {
+                    } else if (ev.type == EV_REL && devices[i].hasRelativePointer) {
                         std::lock_guard<std::mutex> lk(mu_);
                         if (ev.code == REL_X) evdevRelX_ += (float)ev.value;
                         else if (ev.code == REL_Y) evdevRelY_ += (float)ev.value;
@@ -682,7 +714,8 @@ private:
             }
         }
 
+        isEvdevPointerActive = false;
         isEvdevActive = false;
-        for (int fd : fds) close(fd);
+        for (const EvdevFd& dev : devices) close(dev.fd);
     }
 };

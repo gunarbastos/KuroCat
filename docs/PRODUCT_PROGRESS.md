@@ -56,7 +56,7 @@
 | **P1** | 🟡 跟进中 | **社区旧版头壳（`skull`）皮肤原文件迁移**：社区皮肤 `Dora`、`手绘侏儒兔` 仍使用 `skull` 部位（工坊打开会弹一键迁移提示，原文件暂未改，待与作者沟通）。 | KuroCat-Workshop | 见 `KuroCat-皮肤工坊修复交接.md` |
 | **P1** | 🟡 长期规划 | **网页专属造型同步到桌宠端**：社区皮肤「大喵」「奶咪」使用的造型目前仅网页工坊支持，导入桌宠会退化为普通小猫（工坊已加 ⚠ 提示）。 | 三端渲染器 | 后续版本按需补齐 |
 | **P0** | 🟢 **已修复（待发版）** | **自动更新无完整性校验**：三端此前从 `kurocat-download.app.workbuddy.host` 下载 `version.json` 与安装包，没有任何签名/哈希校验，下载地址也来自 JSON；macOS 还可通过 `osascript … with administrator privileges` 提权。现改为以 GitHub Release 的 SHA-256 为准校验后再安装，见红线第 5 条。 | macOS / Windows / Linux | 已整合进 v1.6.1 迁移分支 |
-| **P1** | 🟢 **已修复（待实机复测 / 发版）** | **KDE Wayland 多显示器头部只跟踪“被选中显示器”**：XWayland 绝对光标坐标在离开某一显示器后冻结，但 evdev 相对移动仍继续，导致眼睛会放大而头停在最后方向；摸猫后头归中且直到光标回到旧显示器才恢复。现以 GDK 本地事件在 GTK 逻辑坐标系重新锚定，并在原生 Wayland / 跨屏期间用 evdev 相对移动连续推进，拒绝把翻倍或停滞的 XWayland 坐标当作永久权威。 | Linux / KDE Wayland / 多显示器 | 回归测试覆盖 `(3428,1528)` 逻辑坐标、`(6856,3056)` 翻倍坐标、跨 x=4520 右屏及摸猫后再次离屏 |
+| **P1** | 🟡 **已定位并修正误判（待权限生效后实机复测）** | **KDE Wayland 头部只在部分窗口上跟踪**：进一步实测确认边界不是显示器，而是窗口后端；X11/XWayland 的 ChatGPT Desktop、TG Repo Manager 上可跟踪，原生 Wayland 的 Brave、Firefox、Kate、Obsidian、Transducer 及空桌面上冻结。当前用户不在 `input` 组，普通鼠标设备均为 `root:input`，KuroCat 只能打开 `plugdev` 下的 Tartarus；旧逻辑把“打开任意 evdev 键盘/控制器”误当成“已有 evdev 鼠标”，继而选择始终为零的相对移动。现仅在成功打开具备 `REL_X + REL_Y` 的设备时启用 evdev 鼠标源，否则保留有限的 XWayland 回退并明确提示权限；GDK 逻辑坐标重锚定与跨屏估算继续保留。 | Linux / KDE Wayland | **完整覆盖原生 Wayland 仍需** `sudo usermod -aG input $USER` 后重新登录；测试需确认空桌面、原生 Wayland 窗口、XWayland 窗口及三屏边界均连续跟踪 |
 | **P2** | 🟢 已建机制 | **官网桌宠与工坊 `renderer.js` / `spec.js` 保持单源同步**：通过 `scripts/sync-web-renderer.sh` 与 `scripts/sync-web-spec.sh` 由 `check-rig.sh` 自动卡点。 | 官网 / 工坊 | CI 已强制校验 |
 
 ---
@@ -66,7 +66,7 @@
 ### `Unreleased`（fork）
 - **迁移到 v1.6.1 基线**：整合 12 部位像素贴图、3D 头部/四肢/尾巴弯曲贴图、爪尖直绘、应用内更新日志，以及 v1.6.1 的头身裁剪、音乐帧率、拎起下巴、爪尖与暹罗猫坐姿前臂修复。
 - **保留 fork 拖拽红线**：上游 v1.6.0 改回原位拖拽；本 fork 三端重新恢复 `scruffPinchCanvasPoint`，继续保持点击处平滑对齐后颈，同时保留 v1.6.1 前臂、耳机与喷枪缓存修复。
-- **KDE Wayland 三屏跟踪修复**：不再持续信任会冻结/翻倍的 XWayland 绝对坐标；鼠标越过显示器边界后头部持续跟随，摸猫只重新锚定逻辑坐标，不会禁用后续跟踪。新增无窗口确定性回归测试。
+- **KDE Wayland 跟踪诊断与输入源修正**：实测确认所谓“被选中显示器”实际是 XWayland 窗口边界；用户无普通鼠标 evdev 权限时，ChatGPT Desktop / TG Repo Manager 等 X11 应用可见，而 Brave / Firefox / Kate / Obsidian / Transducer 和空桌面不可见。Linux 端不再把可访问的 Tartarus 等非鼠标设备误判为全局鼠标源，仅对带 `REL_X + REL_Y` 的 evdev 设备启用内核相对移动；无权限时保留有限 XWayland 回退并显示明确提示。完整原生 Wayland 跟踪仍需加入 `input` 组并重新登录。
 - **Kinesis Advantage 360 分体键盘造型**：三端右键菜单新增「键盘造型」，可在原 65% 紧凑键盘与双键井、中央拇指区的 Advantage 360 风格之间切换；分体造型按真实左右键井重新排列 68 个键（`+12345` / `67890-`、左右字母区、独立底行及双侧 6 键拇指区），选择会持久化，现有 `.kurokb` 配色可直接应用于两种造型。
 - **分体键盘交互与回归测试**：补齐 Home / End / Page Up / Page Down 三端原生输入映射，按键发光、键帽字符、跑马灯裁剪及前爪落点均随新几何同步；坐标统一写入 `shared/rig.json`，Linux CI 新增无窗口 Cairo 渲染测试，严格校验 68 键成员、左右归属、行列顺序、边界、互不重叠及双底座输出。
 - **三端真实咕噜声**：摸猫强度跨过阈值后播放柔和渐入/渐出的程序化咕噜声；基于私有真实猫咪录音的声学指标调校（仅使用频率、脉冲和动态统计，原录音不进入代码库或发布物）。

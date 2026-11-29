@@ -4,6 +4,15 @@
 #include "../../linux/src/WaylandCursorTracker.hpp"
 
 int main() {
+    // An accessible keyboard/controller does not make evdev a valid pointer source.
+    // Without an opened REL_X/REL_Y device, retain the partial XWayland fallback.
+    Pt motion = WaylandCursorTracker::chooseRelativeMotion(
+        false, Pt{0.0f, 0.0f}, Pt{21.0f, -7.0f});
+    assert(motion.x == 21.0f && motion.y == -7.0f);
+    motion = WaylandCursorTracker::chooseRelativeMotion(
+        true, Pt{13.0f, 4.0f}, Pt{99.0f, 99.0f});
+    assert(motion.x == 13.0f && motion.y == 4.0f);
+
     WaylandCursorTracker tracker;
 
     // Initial logical GDK sample on the 3440px-wide primary monitor.
@@ -24,5 +33,5 @@ int main() {
     p = tracker.update(std::nullopt, std::nullopt, Pt{9000.0f, 9000.0f}, Pt{-900.0f, -100.0f});
     assert(p.x == 2600.0f && p.y == 1500.0f);
 
-    std::cout << "PASS: Wayland cursor follows monitor crossings and re-anchors after petting\n";
+    std::cout << "PASS: Wayland cursor selects a real pointer source, crosses monitors, and re-anchors after petting\n";
 }

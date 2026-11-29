@@ -5,10 +5,17 @@
 
 /// Maintains a cursor estimate in GTK's logical desktop coordinate space.
 /// Absolute XWayland samples are accepted only for initialisation; after a
-/// local surface event establishes an exact anchor, raw motion keeps the
-/// estimate moving across native Wayland surfaces and monitor boundaries.
+/// local surface event establishes an exact anchor, accessible kernel raw
+/// motion keeps the estimate moving across native Wayland surfaces and
+/// monitor boundaries.
 class WaylandCursorTracker {
 public:
+    static Pt chooseRelativeMotion(bool hasEvdevPointer,
+                                   Pt evdevMotion,
+                                   Pt xwaylandMotion) {
+        return hasEvdevPointer ? evdevMotion : xwaylandMotion;
+    }
+
     Pt update(const std::optional<Pt>& localAnchor,
               const std::optional<Pt>& gdkInitial,
               const std::optional<Pt>& xwaylandInitial,

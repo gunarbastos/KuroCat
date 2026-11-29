@@ -58,6 +58,12 @@ command -v gtk-update-icon-cache >/dev/null 2>&1 && gtk-update-icon-cache -q "$D
 
 echo "KuroCat 已安装到 $BIN_DIR/kurocat（$VERSION_OUT），无需管理员密码。"
 echo "以后可以在「启动器 / 开始菜单」里搜索 KuroCat 打开；卸载请运行 bash uninstall.sh"
+if [ "${XDG_SESSION_TYPE:-}" = "wayland" ] && ! id -nG | tr ' ' '\n' | grep -qx input; then
+    echo ""
+    echo "⚠ 当前是 Wayland，且当前用户没有读取鼠标设备的权限。"
+    echo "  小猫只能在 X11/XWayland 应用上跟随鼠标；空桌面和原生 Wayland 应用不会跟随。"
+    echo "  如需全局跟随，请执行：sudo usermod -aG input \"$USER\"，然后注销并重新登录。"
+fi
 
 # 立即启动
 nohup "$BIN_DIR/kurocat" >/dev/null 2>&1 &
