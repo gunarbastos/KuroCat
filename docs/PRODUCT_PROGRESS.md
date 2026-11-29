@@ -3,7 +3,7 @@
 > **所有 AI Agent 与开发者在修改代码、回退提交或发版前，必须先完整阅读本文档！**  
 > 每次完成功能改动、Bug 修复或版本发布后，必须同步更新本文档对应条目。
 
-最后更新：2026-11-27（当前最新线上版本：`v1.5.4`）
+最后更新：2026-11-29（当前最新线上版本：`v1.6.1`）
 
 ---
 
@@ -20,8 +20,8 @@
    - **回退拖拽姿态时，绝不允许把前臂配色统一修复一起回退丢掉！**
 
 2. **【红线 · 交互】拖拽拎起姿态与交互规范**
-   - **默认姿态**：保持经典**正面拎起长猫**样式（`v1.5.2` 形态，携带键盘与鼠标/数位板），不要擅自改成 3/4 侧身拱背或出现双下巴、后颈峰遮挡耳朵。
-   - **原位跟手拖拽**：按住哪儿就从哪儿原位拖动窗口，**不要**每次拖拽都强制把小猫窗口跳/滑到后颈对齐光标。
+   - **默认姿态**：保持经典**正面拎起长猫**样式（`v1.5.2` / `v1.5.4` 形态，携带键盘与鼠标/数位板），不要擅自改成 3/4 侧身拱背或出现双下巴、后颈峰遮挡耳朵。
+   - **点击即揪后颈**：按下拖拽时，窗口应随 `scruffDrag` 平滑将小猫后颈（`scruffPinchCanvasPoint`）对齐到鼠标光标位置；惯性速度取纯鼠标位移，轻点/双击不可乱跳。
    - **听歌保留耳机**：听歌触发 2.5D 耳机与飘动音符时，拖拽期间必须继续绘制 `drawMusicHeadphones`（锚定至 `headCenter` 随摆动自然贴合），不可消失。
 
 3. **【红线 · 性能】喷枪（Airbrush）等笔刷渲染性能不可回退**
@@ -43,7 +43,7 @@
    - 共享实现：`shared/UpdateVerify.hpp`（Windows / Linux），测试：`tests/update-verify/update_verify_test.cpp`。
 
 6. **【红线 · 提交前校验】**
-   - macOS 本地/CI 提交前必须通过：`bash scripts/check-rig.sh`、`bash scripts/check-skins.sh`、`bash scripts/check-eye-closure.sh`、`tests/skin-format/parse_test.cpp`、`tests/update-verify/update_verify_test.cpp`、`./build.sh`。
+   - macOS 本地/CI 提交前必须通过：`bash scripts/check-rig.sh`、`bash scripts/check-skins.sh`、`bash scripts/check-eye-closure.sh`、`tests/skin-format/parse_test.cpp`、`tests/update-verify/update_verify_test.cpp`、`tests/purr-audio/synth_test.cpp`、`tests/keyboard-layout/check.sh`、`tests/linux-input/wayland_cursor_test.cpp`、`./build.sh`。
    - 皮肤工坊提交前必须通过：`node scripts/validate-community.mjs`。
 
 ---
@@ -52,10 +52,11 @@
 
 | 优先级 | 状态 | 问题描述与明确要求 | 涉及端 | 备注 |
 |---|---|---|---|---|
-| **P0** | ✅ **已修复（待发版）** | **被拎起的手臂与坐下的手臂状态/颜色不一致（回归）**：已在 macOS / Windows / Linux 三端 `drawDragLimb` 恢复与坐姿 `drawIdleFrontLeg` 完全一致的肩部透明渐隐（`0.04→0.32`）+ `legs` + `leftArm`/`rightArm` 自定义花纹 + `paws` 爪套（`0.74→0.85`）；同时按用户要求取消了强制把窗口滑到后颈对齐光标的行为，恢复原位跟手拖拽。 | macOS / Windows / Linux | 已通过测试并渲染三色柯基坐姿 vs 拎起对比图验证 |
+| **P0** | ✅ **已发布（v1.6.0）并在 fork 复核** | **被拎起的手臂与坐下的手臂状态/颜色不一致（回归）**：上游已在 macOS / Windows / Linux 三端 `drawDragLimb` 恢复与坐姿 `drawIdleFrontLeg` 一致的肩部透明渐隐 + `legs` + `leftArm`/`rightArm` 自定义花纹 + `paws` 爪套；fork 迁移至 v1.6.1 时保留该修复，同时恢复本 fork 的「点击即揪后颈」交互。 | macOS / Windows / Linux | 不再单独重做旧 P0；以 v1.6.1 实现为基线 |
 | **P1** | 🟡 跟进中 | **社区旧版头壳（`skull`）皮肤原文件迁移**：社区皮肤 `Dora`、`手绘侏儒兔` 仍使用 `skull` 部位（工坊打开会弹一键迁移提示，原文件暂未改，待与作者沟通）。 | KuroCat-Workshop | 见 `KuroCat-皮肤工坊修复交接.md` |
 | **P1** | 🟡 长期规划 | **网页专属造型同步到桌宠端**：社区皮肤「大喵」「奶咪」使用的造型目前仅网页工坊支持，导入桌宠会退化为普通小猫（工坊已加 ⚠ 提示）。 | 三端渲染器 | 后续版本按需补齐 |
-| **P0** | 🟢 **已修复（待发版）** | **自动更新无完整性校验**：三端此前从 `kurocat-download.app.workbuddy.host` 下载 `version.json` 与安装包，没有任何签名/哈希校验，下载地址也来自 JSON；macOS 还可通过 `osascript … with administrator privileges` 提权。镜像被攻破即可向所有点「立即更新」的用户推送任意程序（并继承输入监控权限）。现改为以 GitHub Release 的 SHA-256 为准校验后再安装，见红线第 5 条。 | macOS / Windows / Linux | 分支 `fix/secure-updater` |
+| **P0** | 🟢 **已修复（待发版）** | **自动更新无完整性校验**：三端此前从 `kurocat-download.app.workbuddy.host` 下载 `version.json` 与安装包，没有任何签名/哈希校验，下载地址也来自 JSON；macOS 还可通过 `osascript … with administrator privileges` 提权。现改为以 GitHub Release 的 SHA-256 为准校验后再安装，见红线第 5 条。 | macOS / Windows / Linux | 已整合进 v1.6.1 迁移分支 |
+| **P1** | 🟢 **已修复（待实机复测 / 发版）** | **KDE Wayland 多显示器头部只跟踪“被选中显示器”**：XWayland 绝对光标坐标在离开某一显示器后冻结，但 evdev 相对移动仍继续，导致眼睛会放大而头停在最后方向；摸猫后头归中且直到光标回到旧显示器才恢复。现以 GDK 本地事件在 GTK 逻辑坐标系重新锚定，并在原生 Wayland / 跨屏期间用 evdev 相对移动连续推进，拒绝把翻倍或停滞的 XWayland 坐标当作永久权威。 | Linux / KDE Wayland / 多显示器 | 回归测试覆盖 `(3428,1528)` 逻辑坐标、`(6856,3056)` 翻倍坐标、跨 x=4520 右屏及摸猫后再次离屏 |
 | **P2** | 🟢 已建机制 | **官网桌宠与工坊 `renderer.js` / `spec.js` 保持单源同步**：通过 `scripts/sync-web-renderer.sh` 与 `scripts/sync-web-spec.sh` 由 `check-rig.sh` 自动卡点。 | 官网 / 工坊 | CI 已强制校验 |
 
 ---
@@ -63,6 +64,9 @@
 ## 三、历史版本更新与 Bug 修复全量记录
 
 ### `Unreleased`（fork）
+- **迁移到 v1.6.1 基线**：整合 12 部位像素贴图、3D 头部/四肢/尾巴弯曲贴图、爪尖直绘、应用内更新日志，以及 v1.6.1 的头身裁剪、音乐帧率、拎起下巴、爪尖与暹罗猫坐姿前臂修复。
+- **保留 fork 拖拽红线**：上游 v1.6.0 改回原位拖拽；本 fork 三端重新恢复 `scruffPinchCanvasPoint`，继续保持点击处平滑对齐后颈，同时保留 v1.6.1 前臂、耳机与喷枪缓存修复。
+- **KDE Wayland 三屏跟踪修复**：不再持续信任会冻结/翻倍的 XWayland 绝对坐标；鼠标越过显示器边界后头部持续跟随，摸猫只重新锚定逻辑坐标，不会禁用后续跟踪。新增无窗口确定性回归测试。
 - **Kinesis Advantage 360 分体键盘造型**：三端右键菜单新增「键盘造型」，可在原 65% 紧凑键盘与双键井、中央拇指区的 Advantage 360 风格之间切换；分体造型按真实左右键井重新排列 68 个键（`+12345` / `67890-`、左右字母区、独立底行及双侧 6 键拇指区），选择会持久化，现有 `.kurokb` 配色可直接应用于两种造型。
 - **分体键盘交互与回归测试**：补齐 Home / End / Page Up / Page Down 三端原生输入映射，按键发光、键帽字符、跑马灯裁剪及前爪落点均随新几何同步；坐标统一写入 `shared/rig.json`，Linux CI 新增无窗口 Cairo 渲染测试，严格校验 68 键成员、左右归属、行列顺序、边界、互不重叠及双底座输出。
 - **三端真实咕噜声**：摸猫强度跨过阈值后播放柔和渐入/渐出的程序化咕噜声；基于私有真实猫咪录音的声学指标调校（仅使用频率、脉冲和动态统计，原录音不进入代码库或发布物）。
@@ -79,7 +83,14 @@
 - 默认下载页改为 `https://github.com/chanke17/KuroCat/releases/latest`，镜像页仅在 GitHub 不可达时使用。
 - 新增共享实现 `shared/UpdateVerify.hpp` 与测试 `tests/update-verify/update_verify_test.cpp`。
 
-### `v1.5.4`（2026-11-27 · 当前线上最新）
+### `v1.6.1`（2026-11-28 · 当前线上最新）
+- 修复 macOS v2 皮肤头身裁剪和音乐播放时的渲染帧率，调整拎起下巴、爪尖与暹罗猫坐姿前臂。
+
+### `v1.6.0`（2026-11-28）
+- 支持 12 拆件像素图层及头部、四肢、尾巴变形，并在应用内更新提示中展示更新日志。
+- 发布三端坐姿与拎起前臂配色一致性修复。
+
+### `v1.5.4`（2026-11-27）
 - **交互优化**：拖拽时**点击处即平滑对齐小猫后颈**（三端同步新增 `scruffPinchCanvasPoint`，按住拖拽时窗口平滑将后颈滑到光标处，惯性取纯鼠标位移，轻点/双击不跳动）。
 - **性能优化**：修复**带喷枪（Airbrush）皮肤严重卡顿**问题（macOS 预烘焙 64×64 `CGImage` 印章、Linux 预烘焙 64×64 `cairo_surface_t*` 印章、Windows 降级软光栅 `HighQualityBilinear` 为 `Bilinear`）。
 - **拖拽回退与保留**：将拖拽动画回退至经典正面拎起样式，完整保留**听歌拖拽保留 2.5D 耳机与飘动音符**以及 `v1.5.3` 全部皮肤工坊/Rig 升级。
