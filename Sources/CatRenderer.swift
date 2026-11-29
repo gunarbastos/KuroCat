@@ -140,6 +140,32 @@ enum CatRenderer {
         return CGPoint(x: x, y: y)
     }
 
+    /// Returns the lifted scruff-pinch anchor in the outer 360x320 canvas coordinate space.
+    static func scruffPinchCanvasPoint(skin: SkinSpec, flipped: Bool, rotationDeg: CGFloat) -> CGPoint {
+        var x: CGFloat = 180.0
+        var y: CGFloat
+        if skin.renderStyle == .beagle {
+            y = 58.0
+        } else {
+            let hs = skin.shape.headScale
+            let bd = build(skin)
+            y = 82.0 + (hs - 1.0) * 6.0 + bd.crownBaseY * hs - 6.2 * hs
+        }
+        if flipped {
+            x = CatPhysics.canvasSize.width - x
+        }
+        if abs(rotationDeg) > 0.05 {
+            let rad = rotationDeg * .pi / 180.0
+            let fitScale = 1.0 - abs(sin(rad)) * 0.14
+            let dx = (x - 180.0) * fitScale
+            let dy = (y - 160.0) * fitScale
+            let c = cos(rad), s = sin(rad)
+            x = 180.0 + dx * c - dy * s
+            y = 160.0 + dx * s + dy * c
+        }
+        return CGPoint(x: x, y: y)
+    }
+
     /// Edit-mode hit test in unflipped 360x320 canvas coordinates:
     /// 0..3 = corner resize handles, 20 = top rotation/direction handle, 12 = inside edit box, -1 = outside.
     static func hitTestEditOverlay(point p: CGPoint) -> Int {

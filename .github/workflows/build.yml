@@ -143,6 +143,10 @@ jobs:
               ./build.sh
               cd /src
               bash tests/keyboard-layout/check.sh
+              c++ -std=c++17 -O2 tests/purr-audio/synth_test.cpp -o /tmp/kurocat-purr-test
+              /tmp/kurocat-purr-test
+              c++ -std=c++17 -O2 tests/linux-input/wayland_cursor_test.cpp -o /tmp/kurocat-wayland-cursor-test
+              /tmp/kurocat-wayland-cursor-test
               cd linux
               ./build_deb.sh "$DEB_VER"
               tar -czf "KuroCat-Linux-${TAR_ARCH}.tar.gz" \

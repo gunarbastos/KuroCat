@@ -127,6 +127,7 @@ struct LinuxApp {
     double lastDragRootX = 0.0;
     double lastDragRootY = 0.0;
     int dragStartWinX = 0, dragStartWinY = 0;
+    double dragScruffDeltaX = 0.0, dragScruffDeltaY = 0.0;
     bool hasSavedObsPos = false;
     int savedObsPosX = 0, savedObsPosY = 0;
 
@@ -2780,6 +2781,18 @@ static gboolean onButtonPress(GtkWidget*, GdkEventButton* evt, gpointer) {
         g_app->lastDragRootX = evt->x_root;
         g_app->lastDragRootY = evt->y_root;
         gtk_window_get_position(GTK_WINDOW(g_app->window), &g_app->dragStartWinX, &g_app->dragStartWinY);
+        if (g_app->settings.enableDragAnimation) {
+            int ww = 0, wh = 0;
+            gtk_window_get_size(GTK_WINDOW(g_app->window), &ww, &wh);
+            Pt pinch = CatRenderer::scruffPinchCanvasPoint(
+                activeSkin(*g_app), g_app->settings.flipHorizontal, g_app->settings.rotationDeg);
+            double scale = (double)std::max(1, ww) / (double)CatPhysics::CanvasWidth;
+            g_app->dragScruffDeltaX = evt->x_root - (double)pinch.x * scale - (double)g_app->dragStartWinX;
+            g_app->dragScruffDeltaY = evt->y_root - (double)pinch.y * scale - (double)g_app->dragStartWinY;
+        } else {
+            g_app->dragScruffDeltaX = 0.0;
+            g_app->dragScruffDeltaY = 0.0;
+        }
         g_app->physics.setDragging(g_app->settings.enableDragAnimation, 0.0f, 0.0f);
         return TRUE;
     }
@@ -2787,6 +2800,7 @@ static gboolean onButtonPress(GtkWidget*, GdkEventButton* evt, gpointer) {
 }
 
 static gboolean onMotionNotify(GtkWidget*, GdkEventMotion* evt, gpointer) {
+    g_app->input.noteLocalPointerMotion((float)evt->x_root, (float)evt->y_root);
     if (g_app->isRotating) {
         int wx = 0, wy = 0, ww = 0, wh = 0;
         gtk_window_get_position(GTK_WINDOW(g_app->window), &wx, &wy);
@@ -2827,8 +2841,12 @@ static gboolean onMotionNotify(GtkWidget*, GdkEventMotion* evt, gpointer) {
         return TRUE;
     }
     if (g_app->isDragging) {
-        int nx = g_app->dragStartWinX + (int)std::round(evt->x_root - g_app->dragStartRootX);
-        int ny = g_app->dragStartWinY + (int)std::round(evt->y_root - g_app->dragStartRootY);
+        double t = std::clamp((double)g_app->physics.scruffDrag.value, 0.0, 1.0);
+        double ease = t * t * (3.0 - 2.0 * t);
+        int nx = g_app->dragStartWinX + (int)std::round(
+            (evt->x_root - g_app->dragStartRootX) + g_app->dragScruffDeltaX * ease);
+        int ny = g_app->dragStartWinY + (int)std::round(
+            (evt->y_root - g_app->dragStartRootY) + g_app->dragScruffDeltaY * ease);
         float dx = (float)(evt->x_root - g_app->lastDragRootX);
         float dy = (float)(evt->y_root - g_app->lastDragRootY);
         g_app->lastDragRootX = evt->x_root;
@@ -2866,6 +2884,8 @@ static gboolean onButtonRelease(GtkWidget*, GdkEventButton* evt, gpointer) {
     }
     if (evt->button == 1 && g_app->isDragging) {
         g_app->isDragging = false;
+        g_app->dragScruffDeltaX = 0.0;
+        g_app->dragScruffDeltaY = 0.0;
         g_app->physics.setDragging(false, 0.0f);
         gtk_window_get_position(GTK_WINDOW(g_app->window), &g_app->settings.posX, &g_app->settings.posY);
         g_app->settings.save();
@@ -3164,7 +3184,7 @@ static gboolean onFrameTick(gpointer) {
     float fbX = 0.0f, fbY = 0.0f;
     bool hasFb = false;
     bool gdkAltHeld = false;
-    if (!g_app->input.isXI2Active) {
+    if (!g_app->input.isXI2Active || g_app->input.isWaylandSession()) {
         if (GdkDisplay* dpy = gdk_display_get_default()) {
             if (GdkSeat* seat = gdk_display_get_default_seat(dpy)) {
                 if (GdkDevice* ptr = gdk_seat_get_pointer(seat)) {
@@ -3213,7 +3233,8 @@ static gboolean onFrameTick(gpointer) {
     int winX = g_app->winX, winY = g_app->winY, winW = g_app->winW, winH = g_app->winH;
 
     // Petting detection using global cursor position (works in Smart AND Full Click-Through modes!)
-    if (!g_app->isDragging && !g_app->isRotating && g_app->activeResizeCorner < 0 && winW > 0 && winH > 0) {
+    if (g_app->input.hasExactCursorPosition() &&
+        !g_app->isDragging && !g_app->isRotating && g_app->activeResizeCorner < 0 && winW > 0 && winH > 0) {
         Pt cur = g_app->input.lastCursorPos;
         if (cur.x >= winX && cur.x <= winX + winW && cur.y >= winY && cur.y <= winY + winH) {
             Pt rawCp = {
@@ -3245,6 +3266,9 @@ static gboolean onFrameTick(gpointer) {
             g_app->hasLastHover = false;
             g_app->physics.updateTailHover(nullptr);
         }
+    } else if (!g_app->input.hasExactCursorPosition()) {
+        g_app->hasLastHover = false;
+        g_app->physics.updateTailHover(nullptr);
     }
 
     // Physics clamps dt to 1/25s; sub-step slower idle frames so animations keep real-time speed.

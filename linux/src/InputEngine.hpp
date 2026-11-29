@@ -10,6 +10,8 @@
 #include <algorithm>
 #include <chrono>
 #include <cstring>
+#include <cstdlib>
+#include <optional>
 #include <cctype>
 #include <cmath>
 #include <fstream>
@@ -26,6 +28,7 @@
 #undef None
 #endif
 #include "KeyMap.hpp"
+#include "WaylandCursorTracker.hpp"
 
 inline double nowSeconds() {
     static const auto start = std::chrono::steady_clock::now();
@@ -81,12 +84,24 @@ public:
         return "⚠️ Wayland 需加入 input 组以全局监听";
     }
 
+    bool isWaylandSession() const { return waylandSession_; }
+    bool hasExactCursorPosition() const { return !waylandSession_ || cursorPositionExact_; }
+
+    void noteLocalPointerMotion(float x, float y) {
+        if (!waylandSession_) return;
+        std::lock_guard<std::mutex> lock(mu_);
+        localCursor_ = Pt{x, y};
+        evdevRelX_ = evdevRelY_ = 0.0f;
+    }
+
     /// Drains queued events from background input threads and updates mouse velocity on main 60Hz loop.
     void pollAndDrain(float dt, float fallbackCursorX, float fallbackCursorY, bool hasFallbackCursor) {
         std::vector<RawEvt> batch;
         float relDx = 0.0f, relDy = 0.0f;
+        float evdevDx = 0.0f, evdevDy = 0.0f;
         bool hasXCursor = false;
         float xCursorX = 0.0f, xCursorY = 0.0f;
+        std::optional<Pt> localCursor;
         bool evHwOk = false, xiHwOk = false;
         std::unordered_set<PhysicalKey> evHw, xiHw;
         int evMouseMask = 0, xiMouseMask = 0;
@@ -96,9 +111,12 @@ public:
             batch.swap(queue_);
             relDx = rawRelX_; rawRelX_ = 0.0f;
             relDy = rawRelY_; rawRelY_ = 0.0f;
+            evdevDx = evdevRelX_; evdevRelX_ = 0.0f;
+            evdevDy = evdevRelY_; evdevRelY_ = 0.0f;
             hasXCursor = hasXCursor_;
             xCursorX = xCursorX_;
             xCursorY = xCursorY_;
+            localCursor.swap(localCursor_);
             evHwOk = hasEvdevHwSnapshot_;
             xiHwOk = hasXi2HwSnapshot_;
             evHw = evdevHwKeys_;
@@ -166,10 +184,18 @@ public:
         }
 
         Pt cur = lastCursorPos;
-        if (hasXCursor) {
-            cur = { xCursorX, xCursorY };
-        } else if (hasFallbackCursor) {
-            cur = { fallbackCursorX, fallbackCursorY };
+        if (!waylandSession_) {
+            if (hasXCursor) cur = { xCursorX, xCursorY };
+            else if (hasFallbackCursor) cur = { fallbackCursorX, fallbackCursorY };
+        } else {
+            const float moveX = isEvdevActive ? evdevDx : relDx;
+            const float moveY = isEvdevActive ? evdevDy : relDy;
+            cur = waylandCursor_.update(
+                localCursor,
+                hasFallbackCursor ? std::optional<Pt>(Pt{fallbackCursorX, fallbackCursorY}) : std::nullopt,
+                hasXCursor ? std::optional<Pt>(Pt{xCursorX, xCursorY}) : std::nullopt,
+                Pt{moveX, moveY});
+            cursorPositionExact_ = waylandCursor_.exact();
         }
 
         float dx = cur.x - lastCursorPos.x;
@@ -180,7 +206,8 @@ public:
         }
         lastCursorPos = cur;
 
-        if (std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f && (std::fabs(relDx) > 0.5f || std::fabs(relDy) > 0.5f)) {
+        if (!waylandSession_ && std::fabs(dx) < 0.5f && std::fabs(dy) < 0.5f &&
+            (std::fabs(relDx) > 0.5f || std::fabs(relDy) > 0.5f)) {
             dx = relDx;
             dy = relDy;
         }
@@ -330,6 +357,17 @@ private:
     std::vector<RawEvt> queue_;
     float rawRelX_ = 0.0f;
     float rawRelY_ = 0.0f;
+    float evdevRelX_ = 0.0f;
+    float evdevRelY_ = 0.0f;
+    const bool waylandSession_ = [] {
+        const char* session = std::getenv("XDG_SESSION_TYPE");
+        if (session && *session) return std::strcmp(session, "wayland") == 0;
+        const char* display = std::getenv("WAYLAND_DISPLAY");
+        return display && *display;
+    }();
+    bool cursorPositionExact_ = false;
+    std::optional<Pt> localCursor_;
+    WaylandCursorTracker waylandCursor_;
     bool hasXCursor_ = false;
     float xCursorX_ = 0.0f;
     float xCursorY_ = 0.0f;
@@ -637,8 +675,8 @@ private:
                         }
                     } else if (ev.type == EV_REL) {
                         std::lock_guard<std::mutex> lk(mu_);
-                        if (ev.code == REL_X) rawRelX_ += (float)ev.value;
-                        else if (ev.code == REL_Y) rawRelY_ += (float)ev.value;
+                        if (ev.code == REL_X) evdevRelX_ += (float)ev.value;
+                        else if (ev.code == REL_Y) evdevRelY_ += (float)ev.value;
                     }
                 }
             }
