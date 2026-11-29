@@ -4,14 +4,14 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 OUT="$ROOT/kurocat"
 
-echo "==> Building KuroCat for Linux (C++17 / GTK3 + Cairo + XInput2 + evdev)..."
+echo "==> Building KuroCat for Linux (C++17 / GTK3 + Cairo + XInput2 + GStreamer audio)..."
 # Release builds run inside Debian 10 (glibc 2.28 / GCC 8, see .github/workflows/build.yml) so the
 # binary also starts on 统信 UOS 20 and 银河麒麟 V10, whose glibc is older than Ubuntu 22.04's.
 g++ -std=c++17 -O2 -Wall -Wextra \
     "$ROOT/src/main.cpp" \
     -o "$OUT" \
-    $(pkg-config --cflags --libs gtk+-3.0 cairo x11 xi) \
-    -lpthread
+    $(pkg-config --cflags --libs gtk+-3.0 cairo x11 xi gstreamer-1.0 gstreamer-app-1.0) \
+    -lpthread -ldl
 
 strip "$OUT" || true
 

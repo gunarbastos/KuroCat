@@ -10,6 +10,7 @@ pkill -x kurocat >/dev/null 2>&1 || true
 rm -f "$HOME/.local/bin/kurocat" \
       "$DATA_HOME/applications/kurocat.desktop" \
       "$DATA_HOME/icons/hicolor/scalable/apps/kurocat.svg" \
+      "$DATA_HOME/icons/hicolor/scalable/apps/kurocat-tray.svg" \
       "$CONFIG_HOME/autostart/kurocat.desktop"
 command -v update-desktop-database >/dev/null 2>&1 && update-desktop-database "$DATA_HOME/applications" >/dev/null 2>&1 || true
 

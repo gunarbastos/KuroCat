@@ -41,6 +41,7 @@ using std::max;
 #include "InputEngine.hpp"
 #include "CatPhysics.hpp"
 #include "CatRenderer.hpp"
+#include "PurrAudio.hpp"
 #include "SkinLibrary.hpp"
 
 #ifndef WINHTTP_ACCESS_TYPE_AUTOMATIC_PROXY
@@ -60,6 +61,7 @@ using std::max;
 #pragma comment(lib, "advapi32.lib")
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "wtsapi32.lib")
+#pragma comment(lib, "winmm.lib")
 
 namespace {
 
@@ -93,6 +95,8 @@ enum MenuCmd : UINT {
     CMD_TOGGLE_TAIL,
     CMD_TOGGLE_MARQUEE,
     CMD_TOGGLE_LEVEL_KEYBOARD,
+    CMD_KEYBOARD_FORM_COMPACT,
+    CMD_KEYBOARD_FORM_ADVANTAGE,
     CMD_TOGGLE_PET,
     CMD_OBS_OFF,
     CMD_OBS_TRANSPARENT,
@@ -238,6 +242,7 @@ struct AppState {
     CatSettings settings;
     InputEngine input;
     CatPhysics physics;
+    PurrAudio purrAudio;
     SkinLibrary skins;
     KeyboardSkinLibrary kbLibrary;
     HWND dressingRoom = nullptr;    // 「换装间」 import window (nullptr when closed)
@@ -1417,8 +1422,9 @@ void housekeeping(AppState& app) {
 
     // Read background WASAPI polling result without blocking the UI thread
     bool prevMusic = app.physics.isMusicPlaying;
-    app.audioPollingEnabled.store(app.settings.autoHeadphonesOnMusic, std::memory_order_relaxed);
-    app.physics.isMusicPlaying = app.settings.autoHeadphonesOnMusic
+    const bool checkExternalAudio = app.settings.autoHeadphonesOnMusic && !app.purrAudio.isStreaming();
+    app.audioPollingEnabled.store(checkExternalAudio, std::memory_order_relaxed);
+    app.physics.isMusicPlaying = checkExternalAudio
         ? app.audioSustainedPlaying.load(std::memory_order_relaxed)
         : false;
     if (app.physics.isMusicPlaying != prevMusic) {
@@ -2366,6 +2372,7 @@ enum CtrlId : int {
     ID_CHK_DRAG_ANIM,
     ID_CHK_ANGER,
     ID_CHK_PET,
+    ID_CHK_PURR_SOUND,
     ID_CHK_BADGES,
     ID_CHK_MOUSE_BADGES,
     ID_CHK_LEGENDS,
@@ -2538,6 +2545,7 @@ void rebuildCombosAndSync(AppState& app) {
     setChk(ID_CHK_DRAG_ANIM, app.settings.enableDragAnimation);
     setChk(ID_CHK_ANGER, app.settings.enableAnger);
     setChk(ID_CHK_PET, app.settings.petInteraction);
+    setChk(ID_CHK_PURR_SOUND, app.settings.purrSound);
     setChk(ID_CHK_BADGES, app.settings.showKeyBadges);
     setChk(ID_CHK_MOUSE_BADGES, app.settings.showMouseBadges);
     setChk(ID_CHK_LEGENDS, app.settings.showKeyLegends);
@@ -3044,6 +3052,10 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         app->settings.petInteraction = isChk(id);
                         app->settings.saveToRegistry();
                         break;
+                    case ID_CHK_PURR_SOUND:
+                        app->settings.purrSound = isChk(id);
+                        app->settings.saveToRegistry();
+                        break;
                     case ID_CHK_BADGES:
                         app->settings.showKeyBadges = isChk(id);
                         app->settings.saveToRegistry();
@@ -3300,15 +3312,18 @@ void showSettingsWindow(AppState& app) {
         y += dy;
 
         addTabCtrl(1, L"BUTTON", tr(L"\u6478\u732B\u4E92\u52A8\u4E0E\u5495\u565C\u7279\u6548", L"Petting & Purr Sparkles"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_PET);
-        addTabCtrl(1, L"BUTTON", tr(L"\u663E\u793A\u6309\u952E\u6C14\u6CE1", L"Show Key Badges"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_BADGES);
+        addTabCtrl(1, L"BUTTON", tr(L"\u64AD\u653E\u5495\u565C\u58F0", L"Play Purr Sound"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_PURR_SOUND);
         y += dy;
 
-        addTabCtrl(1, L"BUTTON", tr(L"\u663E\u793A\u9F20\u6807\u70B9\u51FB\u63D0\u793A", L"Show Mouse Badges"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_MOUSE_BADGES);
-        addTabCtrl(1, L"BUTTON", tr(L"\u663E\u793A\u952E\u76D8\u5B57\u7B26", L"Show Keycap Legends"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_LEGENDS);
+        addTabCtrl(1, L"BUTTON", tr(L"\u663E\u793A\u6309\u952E\u6C14\u6CE1", L"Show Key Badges"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_BADGES);
+        addTabCtrl(1, L"BUTTON", tr(L"\u663E\u793A\u9F20\u6807\u70B9\u51FB\u63D0\u793A", L"Show Mouse Badges"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_MOUSE_BADGES);
         y += dy;
 
-        addTabCtrl(1, L"BUTTON", tr(L"\u952E\u76D8\u8DD1\u9A6C\u706F\u6D41\u5149", L"Keyboard RGB Marquee"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_MARQUEE);
-        addTabCtrl(1, L"BUTTON", tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_LEVEL_KEYBOARD);
+        addTabCtrl(1, L"BUTTON", tr(L"\u663E\u793A\u952E\u76D8\u5B57\u7B26", L"Show Keycap Legends"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_LEGENDS);
+        addTabCtrl(1, L"BUTTON", tr(L"\u952E\u76D8\u8DD1\u9A6C\u706F\u6D41\u5149", L"Keyboard RGB Marquee"), BS_AUTOCHECKBOX | WS_TABSTOP, xR, y, 216, 22, ID_CHK_MARQUEE);
+        y += dy;
+
+        addTabCtrl(1, L"BUTTON", tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard"), BS_AUTOCHECKBOX | WS_TABSTOP, xL, y, 220, 22, ID_CHK_LEVEL_KEYBOARD);
         y += dy + 8;
 
         addTabCtrl(1, L"STATIC", tr(L"\u591A\u952E\u6253\u5B57\u65B9\u5F0F", L"Multi-Key"), SS_LEFT, xL, y + 3, 96, 20, 0);
@@ -3899,6 +3914,17 @@ void showContextMenu(AppState& app, POINT screenPt) {
         tr(L"\U0001F310 \u8F6F\u4EF6\u5B98\u7F51 (kurocat.cc)",
            L"\U0001F310 Website (kurocat.cc)"));
 
+    HMENU keyboardFormMenu = CreatePopupMenu();
+    AppendMenuW(keyboardFormMenu,
+        MF_STRING | (app.settings.keyboardForm == KeyboardForm::Compact65 ? MF_CHECKED : 0),
+        CMD_KEYBOARD_FORM_COMPACT, tr(L"\u7D27\u51D1\u578B 65%", L"Compact 65%"));
+    AppendMenuW(keyboardFormMenu,
+        MF_STRING | (app.settings.keyboardForm == KeyboardForm::Advantage360 ? MF_CHECKED : 0),
+        CMD_KEYBOARD_FORM_ADVANTAGE,
+        tr(L"Kinesis Advantage 360 \u5206\u4F53", L"Kinesis Advantage 360 Split"));
+    AppendMenuW(menu, MF_POPUP, (UINT_PTR)keyboardFormMenu,
+        tr(L"\u952E\u76D8\u9020\u578B", L"Keyboard Shape"));
+
     AppendMenuW(menu, MF_STRING | (app.settings.levelKeyboard ? MF_CHECKED : 0), CMD_TOGGLE_LEVEL_KEYBOARD,
         tr(L"\u952E\u76D8\u6C34\u5E73\u6446\u653E", L"Level Keyboard"));
 
@@ -4008,6 +4034,14 @@ void showContextMenu(AppState& app, POINT screenPt) {
             KeyboardLayout::levelKeyboard() = app.settings.levelKeyboard;
             app.settings.saveToRegistry();
             settings_ui::rebuildCombosAndSync(app);
+            break;
+        case CMD_KEYBOARD_FORM_COMPACT:
+        case CMD_KEYBOARD_FORM_ADVANTAGE:
+            app.settings.keyboardForm = cmd == CMD_KEYBOARD_FORM_ADVANTAGE
+                ? KeyboardForm::Advantage360 : KeyboardForm::Compact65;
+            KeyboardLayout::form() = app.settings.keyboardForm;
+            app.settings.saveToRegistry();
+            InvalidateRect(app.hwnd, nullptr, FALSE);
             break;
         case CMD_TOGGLE_PET:
             app.settings.petInteraction = !app.settings.petInteraction;
@@ -4244,7 +4278,10 @@ bool physicsLooksSane(const CatPhysics& p) {
 }
 
 void tickAndRender(AppState& app) {
-    if (!app.isVisible || app.hiddenByFullscreen || !app.hwnd) return;
+    if (!app.isVisible || app.hiddenByFullscreen || !app.hwnd) {
+        app.purrAudio.update(0.0f, false, 0.25f);
+        return;
+    }
 
     double now = nowSeconds();
     app.lastRenderTime = now;
@@ -4338,6 +4375,11 @@ void tickAndRender(AppState& app) {
             setClickThrough(app.hwnd, clickThrough);
         }
     }
+
+    app.purrAudio.update(
+        KuroCatPurr::pettingLevel(app.physics.petHeadIntensity, app.physics.petBodyIntensity),
+        app.settings.purrSound,
+        dt);
 
     if (app.pendingMenuAfterAlt) {
         if ((GetAsyncKeyState(VK_MENU) & 0x8000) == 0) {

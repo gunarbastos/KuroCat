@@ -63,6 +63,7 @@
   - **游戏防误触穿透 & 开机自启**：透明区域自动穿透，支持「完全鼠标穿透」、开机自启与自动更新检测。
 - **🎨 皮肤工坊、多配色 & 统计**
   - 内置多款原生皮肤（经典小黑猫 / 挖煤暹罗猫 / 美短 / 橘白猫 / 狸花猫），支持导入社区 `.kurocat` 皮肤与 `.kurokb` 键盘。
+  - 可在原 65% 紧凑键盘与内置 Kinesis Advantage 360 风格分体造型间切换，两种造型共用键盘主题与导入的 `.kurokb` 配色。
   - 3 套键盘配色、6+ 种瞳色、5 档尺寸缩放，自带今日击键数与实时 KPM 统计。
 
 <details>
@@ -142,11 +143,13 @@ cmake -B build && cmake --build build --config Release
 <summary>❓ Linux / Wayland / 龙芯源码编译说明</summary>
 
 - **Wayland 会话**：执行一次 `sudo usermod -aG input $USER` 并重新登录即可启用 `evdev` 内核级监听。
+- **KDE/Wayland 原生托盘菜单**：安装 AppIndicator 运行库（Fedora/Nobara：`sudo dnf install libayatana-appindicator-gtk3`；Debian/Ubuntu：`sudo apt install libayatana-appindicator3-1`）。缺少该库时 KuroCat 会自动回退旧托盘接口。
 - **麒麟安装被拦截**：「安全中心 → 应用保护 / 应用执行控制」设为「警告」或「关闭」，或改用免密码 `install.sh`。
 - **性能优化**：默认采用省电自适应帧率（30 / 20 / 10 fps），低配设备建议保持关闭菜单中的「高帧率 60fps」。
 - **源码编译（含 LoongArch / MIPS）**：
   ```bash
-  sudo apt install g++ pkg-config libgtk-3-dev libcairo2-dev libx11-dev libxi-dev
+  sudo apt install g++ pkg-config libgtk-3-dev libcairo2-dev libx11-dev libxi-dev \
+    libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
   cd linux && chmod +x build.sh build_deb.sh
   ./build.sh        # 编译可执行文件
   ./build_deb.sh    # 一键打包 .deb 安装包

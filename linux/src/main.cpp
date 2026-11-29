@@ -9,6 +9,8 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <cstdarg>
+#include <dlfcn.h>
 #include <fstream>
 #include <limits.h>
 #include <string>
@@ -22,6 +24,7 @@
 #include "InputEngine.hpp"
 #include "CatPhysics.hpp"
 #include "CatRenderer.hpp"
+#include "PurrAudio.hpp"
 #include "SkinLibrary.hpp"
 
 #include <sys/stat.h>
@@ -54,10 +57,14 @@ struct LinuxApp {
     G_GNUC_BEGIN_IGNORE_DEPRECATIONS
     GtkStatusIcon* trayIcon = nullptr;
     G_GNUC_END_IGNORE_DEPRECATIONS
+    void* trayIndicatorLibrary = nullptr;
+    gpointer trayIndicator = nullptr;
+    GtkWidget* trayIndicatorMenu = nullptr;
 
     CatSettings settings;
     InputEngine input;
     CatPhysics physics;
+    PurrAudio purrAudio;
     SkinLibrary skins;
     KeyboardSkinLibrary kbLibrary;
     GtkWidget* dressingRoom = nullptr;   // 「换装间」 import window (nullptr when closed)
@@ -86,6 +93,7 @@ struct LinuxApp {
     GtkWidget* setDragAnimChk = nullptr;
     GtkWidget* setAngerChk = nullptr;
     GtkWidget* setPetChk = nullptr;
+    GtkWidget* setPurrSoundChk = nullptr;
     GtkWidget* setBadgesChk = nullptr;
     GtkWidget* setMouseBadgesChk = nullptr;
     GtkWidget* setLegendsChk = nullptr;
@@ -147,6 +155,17 @@ struct LinuxApp {
 };
 
 static LinuxApp* g_app = nullptr;
+
+static void trayDebug(const char* format, ...) {
+    if (!std::getenv("KUROCAT_TRAY_DEBUG")) return;
+    std::fprintf(stderr, "[kurocat:tray] ");
+    va_list args;
+    va_start(args, format);
+    std::vfprintf(stderr, format, args);
+    va_end(args);
+    std::fprintf(stderr, "\n");
+    std::fflush(stderr);
+}
 static int g_lockFd = -1;
 static guint g_frameIntervalMs = 0;
 
@@ -961,6 +980,9 @@ static void startInAppUpdate() {
                             std::string iconCmd = "[ -f " + shQuote(workDir + "/kurocat.svg") + " ] && mkdir -p " + shQuote(iconDir) +
                                 " && cp -f " + shQuote(workDir + "/kurocat.svg") + " " + shQuote(iconDir + "/kurocat.svg");
                             (void)std::system(iconCmd.c_str());
+                            std::string trayIconCmd = "[ -f " + shQuote(workDir + "/kurocat-tray.svg") + " ] && mkdir -p " + shQuote(iconDir) +
+                                " && cp -f " + shQuote(workDir + "/kurocat-tray.svg") + " " + shQuote(iconDir + "/kurocat-tray.svg");
+                            (void)std::system(trayIconCmd.c_str());
                         }
                     }
                 }
@@ -1699,6 +1721,7 @@ static void refreshSettingsWindow(LinuxApp& app) {
     setChk(app.setDragAnimChk, app.settings.enableDragAnimation);
     setChk(app.setAngerChk, app.settings.enableAnger);
     setChk(app.setPetChk, app.settings.petInteraction);
+    setChk(app.setPurrSoundChk, app.settings.purrSound);
     setChk(app.setBadgesChk, app.settings.showKeyBadges);
     setChk(app.setMouseBadgesChk, app.settings.showMouseBadges);
     setChk(app.setLegendsChk, app.settings.showKeyLegends);
@@ -1816,7 +1839,7 @@ static void showSettingsWindow() {
         g_app->settingsWindow = nullptr;
         g_app->setCoatCombo = g_app->setDeleteSkinBtn = g_app->setBatchDeleteSkinBtn = g_app->setSkinsDirLabel = g_app->setResetSkinsDirBtn = g_app->setEyeCombo = g_app->setKbCombo = g_app->setDeleteKbBtn = nullptr;
         g_app->setScaleSlider = g_app->setScaleLabel = g_app->setRotSlider = g_app->setRotLabel = nullptr;
-        g_app->setFlipChk = g_app->setOutlineChk = g_app->setAngerChk = g_app->setPetChk = nullptr;
+        g_app->setFlipChk = g_app->setOutlineChk = g_app->setAngerChk = g_app->setPetChk = g_app->setPurrSoundChk = nullptr;
         g_app->setBadgesChk = g_app->setMouseBadgesChk = g_app->setLegendsChk = g_app->setMarqueeChk = g_app->setLevelKeyboardChk = g_app->setTypingLimbCombo = nullptr;
         g_app->setTabletCombo = g_app->setTopmostChk = g_app->setAutohideChk = g_app->setAutoHeadphonesChk = g_app->setClickThroughChk = nullptr;
         g_app->setAutostartChk = g_app->setHighFpsChk = g_app->setObsCombo = g_app->setObsHideChk = g_app->setLangCombo = nullptr;
@@ -2125,6 +2148,14 @@ static void showSettingsWindow() {
         }), nullptr);
         gtk_grid_attach(GTK_GRID(g), app.setPetChk, 0, r++, 3, 1);
 
+        app.setPurrSoundChk = gtk_check_button_new_with_label(tr("播放咕噜声", "Play Purr Sound"));
+        g_signal_connect(app.setPurrSoundChk, "toggled", G_CALLBACK(+[](GtkToggleButton* b, gpointer) {
+            if (g_app->settingsUpdating) return;
+            g_app->settings.purrSound = gtk_toggle_button_get_active(b);
+            g_app->settings.save();
+        }), nullptr);
+        gtk_grid_attach(GTK_GRID(g), app.setPurrSoundChk, 0, r++, 3, 1);
+
         app.setBadgesChk = gtk_check_button_new_with_label(tr("显示按键气泡", "Show Keyboard Key Badges"));
         g_signal_connect(app.setBadgesChk, "toggled", G_CALLBACK(+[](GtkToggleButton* b, gpointer) {
             if (g_app->settingsUpdating) return;
@@ -2373,7 +2404,7 @@ static void showChangelogDialog() {
     gtk_widget_show_all(dlg);
 }
 
-static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
+static GtkWidget* buildPopupMenu(LinuxApp& app) {
     GtkWidget* menu = gtk_menu_new();
 
     auto addDisabled = [&](const std::string& label) {
@@ -2488,6 +2519,30 @@ static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
     }));
 
     {
+        GtkWidget* sub = gtk_menu_new();
+        GSList* group = nullptr;
+        auto addForm = [&](const char* label, KeyboardForm form) {
+            GtkWidget* item = gtk_radio_menu_item_new_with_label(group, label);
+            group = gtk_radio_menu_item_get_group(GTK_RADIO_MENU_ITEM(item));
+            gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(item), app.settings.keyboardForm == form);
+            g_signal_connect(item, "toggled", G_CALLBACK(+[](GtkCheckMenuItem* item, gpointer data) {
+                if (!gtk_check_menu_item_get_active(item)) return;
+                KeyboardForm form = (KeyboardForm)(intptr_t)data;
+                g_app->settings.keyboardForm = form;
+                KeyboardLayout::form() = form;
+                g_app->settings.save();
+                if (g_app->drawArea) gtk_widget_queue_draw(g_app->drawArea);
+            }), (gpointer)(intptr_t)form);
+            gtk_menu_shell_append(GTK_MENU_SHELL(sub), item);
+        };
+        addForm(tr("紧凑型 65%", "Compact 65%"), KeyboardForm::Compact65);
+        addForm(tr("Kinesis Advantage 360 分体", "Kinesis Advantage 360 Split"), KeyboardForm::Advantage360);
+        GtkWidget* parent = gtk_menu_item_new_with_label(tr("键盘造型", "Keyboard Shape"));
+        gtk_menu_item_set_submenu(GTK_MENU_ITEM(parent), sub);
+        gtk_menu_shell_append(GTK_MENU_SHELL(menu), parent);
+    }
+
+    {
         GtkWidget* lvlItem = gtk_check_menu_item_new_with_label(tr("键盘水平摆放", "Level Keyboard"));
         gtk_check_menu_item_set_active(GTK_CHECK_MENU_ITEM(lvlItem), app.settings.levelKeyboard);
         g_signal_connect(lvlItem, "toggled", G_CALLBACK(+[](GtkCheckMenuItem* item, gpointer) {
@@ -2541,11 +2596,98 @@ static void showPopupMenu(LinuxApp& app, GdkEventButton* evt) {
     }));
 
     gtk_widget_show_all(menu);
-    if (evt) {
+    return menu;
+}
+
+static void showPopupMenu(LinuxApp& app, GdkEventButton* evt,
+                          GtkStatusIcon* trayIcon = nullptr,
+                          guint trayButton = 0,
+                          guint32 activateTime = GDK_CURRENT_TIME) {
+    GtkWidget* menu = buildPopupMenu(app);
+    if (trayIcon) {
+        // gtk_menu_popup_at_pointer() has no event to anchor to when invoked by
+        // GtkStatusIcon.  In particular, KDE's tray bridge may then dismiss the
+        // menu immediately or place it away from the icon.  Preserve the tray
+        // signal's button/time and let GTK position the very same pet menu.
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+        gtk_menu_popup(GTK_MENU(menu), nullptr, nullptr,
+                       gtk_status_icon_position_menu, trayIcon,
+                       trayButton, activateTime);
+        G_GNUC_END_IGNORE_DEPRECATIONS
+    } else if (evt) {
         gtk_menu_popup_at_pointer(GTK_MENU(menu), (GdkEvent*)evt);
     } else {
         gtk_menu_popup_at_pointer(GTK_MENU(menu), nullptr);
     }
+}
+
+// AppIndicator is the native StatusNotifierItem path used by Plasma/Wayland.
+// Load it at runtime so KuroCat keeps running on older UOS/Kylin systems where
+// neither AppIndicator implementation is installed; those retain GtkStatusIcon.
+static bool setupNativeTrayIndicator(LinuxApp& app) {
+    const char* requested = std::getenv("KUROCAT_TRAY_BACKEND");
+    if (requested && std::strcmp(requested, "legacy") == 0) {
+        trayDebug("native AppIndicator disabled by KUROCAT_TRAY_BACKEND=legacy");
+        return false;
+    }
+
+    const char* candidates[] = {
+        "libayatana-appindicator3.so.1",
+        "libappindicator3.so.1"
+    };
+    const char* loadedName = nullptr;
+    void* library = nullptr;
+    for (const char* candidate : candidates) {
+        library = dlopen(candidate, RTLD_NOW | RTLD_LOCAL);
+        if (library) {
+            loadedName = candidate;
+            break;
+        }
+    }
+    if (!library) {
+        trayDebug("AppIndicator runtime unavailable; using GtkStatusIcon fallback");
+        return false;
+    }
+
+    using NewFn = gpointer (*)(const gchar*, const gchar*, int);
+    using SetStatusFn = void (*)(gpointer, int);
+    using SetMenuFn = void (*)(gpointer, GtkMenu*);
+    using SetIconThemePathFn = void (*)(gpointer, const gchar*);
+    auto indicatorNew = reinterpret_cast<NewFn>(dlsym(library, "app_indicator_new"));
+    auto setStatus = reinterpret_cast<SetStatusFn>(dlsym(library, "app_indicator_set_status"));
+    auto setMenu = reinterpret_cast<SetMenuFn>(dlsym(library, "app_indicator_set_menu"));
+    auto setIconThemePath = reinterpret_cast<SetIconThemePathFn>(
+        dlsym(library, "app_indicator_set_icon_theme_path"));
+    if (!indicatorNew || !setStatus || !setMenu) {
+        trayDebug("%s is missing required AppIndicator symbols; using GtkStatusIcon fallback", loadedName);
+        dlclose(library);
+        return false;
+    }
+
+    gpointer indicator = indicatorNew("kurocat", "kurocat-tray", 0 /* ApplicationStatus */);
+    if (!indicator) {
+        trayDebug("%s could not create an indicator; using GtkStatusIcon fallback", loadedName);
+        dlclose(library);
+        return false;
+    }
+
+    if (setIconThemePath) {
+        std::string exePath = getSelfExePath();
+        size_t slash = exePath.find_last_of('/');
+        if (slash != std::string::npos) {
+            std::string exeDir = exePath.substr(0, slash);
+            setIconThemePath(indicator, exeDir.c_str());
+        }
+    }
+
+    GtkWidget* menu = buildPopupMenu(app);
+    setMenu(indicator, GTK_MENU(menu));
+    setStatus(indicator, 1 /* Active */);
+    app.trayIndicatorLibrary = library;
+    app.trayIndicator = indicator;
+    app.trayIndicatorMenu = menu;
+    trayDebug("backend=appindicator library=%s menu=%p", loadedName, (void*)menu);
+    return true;
 }
 
 static gboolean onDraw(GtkWidget* widget, cairo_t* cr, gpointer) {
@@ -2971,6 +3113,7 @@ static void scheduleFrames(guint intervalMs) {
 static gboolean onFrameTick(gpointer) {
     if (!g_app) return G_SOURCE_REMOVE;
     if (!g_app->isVisible) {
+        g_app->purrAudio.update(0.0f, false, std::max(0.01f, g_frameIntervalMs / 1000.0f));
         guint want = desiredFrameIntervalMs(*g_app);
         if (want != g_frameIntervalMs) { scheduleFrames(want); return G_SOURCE_REMOVE; }
         return G_SOURCE_CONTINUE;
@@ -3002,10 +3145,12 @@ static gboolean onFrameTick(gpointer) {
             }
         }
         keepPetVisibleOnShowDesktop(*g_app);
-        g_musicCheckEnabled.store(g_app->settings.autoHeadphonesOnMusic);
-        g_app->physics.isMusicPlaying = g_app->settings.autoHeadphonesOnMusic ? g_musicPlayingCached.load() : false;
+        const bool checkExternalAudio = g_app->settings.autoHeadphonesOnMusic && !g_app->purrAudio.isStreaming();
+        g_musicCheckEnabled.store(checkExternalAudio);
+        g_app->physics.isMusicPlaying = checkExternalAudio ? g_musicPlayingCached.load() : false;
     }
     if (g_app->hiddenByFullscreen) {
+        g_app->purrAudio.update(0.0f, false, std::max(0.01f, g_frameIntervalMs / 1000.0f));
         guint want = desiredFrameIntervalMs(*g_app);
         if (want != g_frameIntervalMs) { scheduleFrames(want); return G_SOURCE_REMOVE; }
         return G_SOURCE_CONTINUE;
@@ -3109,6 +3254,19 @@ static gboolean onFrameTick(gpointer) {
     for (int i = 0; i < substeps; ++i) {
         g_app->physics.step(dt / (float)substeps, (float)winX, (float)winY, (float)winW,
                             g_app->input, g_app->settings, curSkin.typingStyle, curSkin.renderStyle, isClassicBuiltIn);
+    }
+    g_app->purrAudio.update(
+        KuroCatPurr::pettingLevel(g_app->physics.petHeadIntensity, g_app->physics.petBodyIntensity),
+        g_app->settings.purrSound,
+        dt);
+    if (g_app->isDragging && (std::fabs(g_app->dragScruffDeltaX) > 0.5 || std::fabs(g_app->dragScruffDeltaY) > 0.5)) {
+        double t = std::clamp((double)g_app->physics.scruffDrag.value, 0.0, 1.0);
+        double ease = t * t * (3.0 - 2.0 * t);
+        int nx = g_app->dragStartWinX + (int)std::round((g_app->lastDragRootX - g_app->dragStartRootX) + g_app->dragScruffDeltaX * ease);
+        int ny = g_app->dragStartWinY + (int)std::round((g_app->lastDragRootY - g_app->dragStartRootY) + g_app->dragScruffDeltaY * ease);
+        if (nx != winX || ny != winY) {
+            gtk_window_move(GTK_WINDOW(g_app->window), nx, ny);
+        }
     }
 
     // Idle dirty-check: skip gtk_widget_queue_draw when completely static to achieve 0fps idle redraw.
@@ -3260,10 +3418,12 @@ int main(int argc, char** argv) {
     g_unix_signal_add(SIGINT, onQuitSignal, nullptr);
     g_unix_signal_add(SIGHUP, onQuitSignal, nullptr);
     g_unix_signal_add(SIGUSR1, onWakeSignal, nullptr);
-    if (!acquireSingleInstance()) {
+    const bool isolatedTrayTest = std::getenv("KUROCAT_TEST_ALLOW_MULTIPLE") != nullptr;
+    if (!isolatedTrayTest && !acquireSingleInstance()) {
         g_app = nullptr;
         return 0;
     }
+    if (isolatedTrayTest) trayDebug("isolated tray test mode: single-instance lock disabled");
 
     app.settings.load();
     SkinLibrary::customDir() = app.settings.customSkinsDir;
@@ -3350,20 +3510,35 @@ int main(int argc, char** argv) {
         }
     }), nullptr);
 
-    // System tray icon (works cleanly on 统信 UOS, Deepin, KDE, XFCE, MATE!)
-    G_GNUC_BEGIN_IGNORE_DEPRECATIONS
-    if (GdkPixbuf* pb = createCatTrayPixbuf()) {
-        app.trayIcon = gtk_status_icon_new_from_pixbuf(pb);
-        gtk_status_icon_set_tooltip_text(app.trayIcon, "KuroCat 黑猫键盘桌宠 (右键设置)");
-        g_signal_connect(app.trayIcon, "popup-menu", G_CALLBACK(+[](GtkStatusIcon*, guint, guint, gpointer) {
-            showPopupMenu(*g_app, nullptr);
-        }), nullptr);
-        g_signal_connect(app.trayIcon, "activate", G_CALLBACK(+[](GtkStatusIcon*, gpointer) {
-            showPopupMenu(*g_app, nullptr);
-        }), nullptr);
-        g_object_unref(pb);
+    // Prefer a native StatusNotifier/AppIndicator menu. Plasma renders this
+    // menu itself, avoiding its unreliable GtkStatusIcon/XEmbed click proxy.
+    if (!setupNativeTrayIndicator(app)) {
+        // Compatibility fallback for older UOS/Kylin/Deepin installations.
+        G_GNUC_BEGIN_IGNORE_DEPRECATIONS
+        if (GdkPixbuf* pb = createCatTrayPixbuf()) {
+            app.trayIcon = gtk_status_icon_new_from_pixbuf(pb);
+            gtk_status_icon_set_tooltip_text(app.trayIcon, "KuroCat 黑猫键盘桌宠 (右键设置)");
+            g_signal_connect(app.trayIcon, "button-press-event", G_CALLBACK(+[](GtkStatusIcon*, GdkEventButton* event, gpointer) -> gboolean {
+                trayDebug("GtkStatusIcon button-press button=%u time=%u", event ? event->button : 0, event ? event->time : 0);
+                if (event && event->button == 3) {
+                    showPopupMenu(*g_app, event);
+                    return TRUE;
+                }
+                return FALSE;
+            }), nullptr);
+            g_signal_connect(app.trayIcon, "popup-menu", G_CALLBACK(+[](GtkStatusIcon* icon, guint button, guint activateTime, gpointer) {
+                trayDebug("GtkStatusIcon popup-menu button=%u time=%u", button, activateTime);
+                showPopupMenu(*g_app, nullptr, icon, button, activateTime);
+            }), nullptr);
+            g_signal_connect(app.trayIcon, "activate", G_CALLBACK(+[](GtkStatusIcon* icon, gpointer) {
+                trayDebug("GtkStatusIcon activate");
+                showPopupMenu(*g_app, nullptr, icon, 0, gtk_get_current_event_time());
+            }), nullptr);
+            g_object_unref(pb);
+            trayDebug("backend=gtk-status-icon");
+        }
+        G_GNUC_END_IGNORE_DEPRECATIONS
     }
-    G_GNUC_END_IGNORE_DEPRECATIONS
 
     applyWindowScaleAndPos(app, false);
     gtk_widget_show_all(app.window);

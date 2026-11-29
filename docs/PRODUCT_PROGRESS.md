@@ -54,6 +54,17 @@
 
 ## 三、历史版本更新与 Bug 修复全量记录
 
+### `Unreleased`（fork）
+- **Kinesis Advantage 360 分体键盘造型**：三端右键菜单新增「键盘造型」，可在原 65% 紧凑键盘与双键井、中央拇指区的 Advantage 360 风格之间切换；分体造型按真实左右键井重新排列 68 个键（`+12345` / `67890-`、左右字母区、独立底行及双侧 6 键拇指区），选择会持久化，现有 `.kurokb` 配色可直接应用于两种造型。
+- **分体键盘交互与回归测试**：补齐 Home / End / Page Up / Page Down 三端原生输入映射，按键发光、键帽字符、跑马灯裁剪及前爪落点均随新几何同步；坐标统一写入 `shared/rig.json`，Linux CI 新增无窗口 Cairo 渲染测试，严格校验 68 键成员、左右归属、行列顺序、边界、互不重叠及双底座输出。
+- **三端真实咕噜声**：摸猫强度跨过阈值后播放柔和渐入/渐出的程序化咕噜声；基于私有真实猫咪录音的声学指标调校（仅使用频率、脉冲和动态统计，原录音不进入代码库或发布物）。
+- **原生音频后端**：Linux 使用 GStreamer/PipeWire、Windows 使用 `waveOut` PCM 流、macOS 使用 AVFoundation；停止摸猫后三秒释放音频流，隐藏桌宠或系统休眠时立即静音。
+- **音频设置与防自触发**：三端新增并持久化「播放咕噜声 / Play Purr Sound」开关；咕噜流播放期间暂停“听歌自动戴耳机”的系统音频探测，避免把自身音频误判成音乐。
+- **Linux 路由验证**：PipeWire 流显式标记为 `KuroCat Purr`，可被系统混音器与 Transducer 单独识别和路由。
+- **托盘菜单一致性**：Linux 优先通过运行时加载的 AppIndicator 原生导出完整右键菜单，避免 KDE/Wayland 的 `xembedsniproxy` 丢失 `GtkStatusIcon` 右键事件；未安装 AppIndicator 的旧 UOS/Kylin/Deepin 仍使用带诊断日志的 `GtkStatusIcon` 兼容路径。Windows 与 macOS 已确认由托盘和桌宠共用同一菜单构建逻辑。
+- **托盘菜单自动回归**：`tests/tray/run-private-display-test.sh` 在隔离的 Xephyr 显示器和 D-Bus 会话中启动私有 StatusNotifier 主机，以 XTest 注入真实右键，校验导出的菜单命令并仅在菜单保持映射时截图通过。
+- **原托盘图标保留**：将原 `GtkStatusIcon` 内存绘制的 32×32 黑猫头与荧光绿眼睛等比转为独立 `kurocat-tray.svg`，供 AppIndicator 原生菜单路径使用，避免退回旧 XEmbed 后端。
+
 ### `v1.5.4`（2026-11-27 · 当前线上最新）
 - **交互优化**：拖拽时**点击处即平滑对齐小猫后颈**（三端同步新增 `scruffPinchCanvasPoint`，按住拖拽时窗口平滑将后颈滑到光标处，惯性取纯鼠标位移，轻点/双击不跳动）。
 - **性能优化**：修复**带喷枪（Airbrush）皮肤严重卡顿**问题（macOS 预烘焙 64×64 `CGImage` 印章、Linux 预烘焙 64×64 `cairo_surface_t*` 印章、Windows 降级软光栅 `HighQualityBilinear` 为 `Bilinear`）。

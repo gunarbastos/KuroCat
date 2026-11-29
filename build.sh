@@ -93,6 +93,7 @@ SWIFT_SOURCES=(
     "$ROOT/Sources/CatRenderer.swift"
     "$ROOT/Sources/CoatPatterns.swift"
     "$ROOT/Sources/OverlayWindow.swift"
+    "$ROOT/Sources/PurrAudio.swift"
     "$ROOT/Sources/AppDelegate.swift"
     "$ROOT/Sources/main.swift"
 )
@@ -105,6 +106,7 @@ COMMON_FLAGS=(
     -framework QuartzCore
     -framework IOKit
     -framework CoreAudio
+    -framework AVFoundation
     -framework ApplicationServices
 )
 

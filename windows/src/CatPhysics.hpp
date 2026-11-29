@@ -58,12 +58,14 @@ struct CatSettings {
     bool isEnglish = false;
     bool isEditMode = false; // runtime-only interactive resize & rotate box
     bool petInteraction = true;
+    bool purrSound = true;
     bool fullClickThrough = false;
     bool alwaysOnTop = true;
     bool runAsAdmin = false; // relaunch elevated so keys typed into admin-level apps/games are visible (UIPI)
     float scale = 1.0f;
     CatCoatTheme coatTheme = CatCoatTheme::ClassicBlack;
     KeyboardTheme keyboardTheme = KeyboardTheme::ClassicMilk;
+    KeyboardForm keyboardForm = KeyboardForm::Compact65;
     EyeColorTheme eyeTheme = EyeColorTheme::NeonChartreuse;
     bool overrideSkinIris = false;
     // Content id (16 hex chars) of the imported .kurocat skin in use; empty = the built-in coatTheme.
@@ -115,12 +117,15 @@ struct CatSettings {
         enableDragAnimation = readDword(L"EnableDragAnimation", 1) != 0;
         isEnglish        = readDword(L"LanguageEnglish", 0) != 0;
         petInteraction   = readDword(L"PetInteraction", 1) != 0;
+        purrSound        = readDword(L"PurrSound", 1) != 0;
         fullClickThrough = readDword(L"FullClickThrough", 0) != 0;
         alwaysOnTop      = readDword(L"AlwaysOnTop", 1) != 0;
         runAsAdmin       = readDword(L"RunAsAdmin", 0) != 0;
         scale            = std::clamp((float)readDword(L"ScalePct", 100) / 100.0f, 0.45f, 2.50f);
         coatTheme        = (CatCoatTheme)std::clamp((int)readDword(L"CoatTheme", 0), 0, static_cast<int>(CatCoatTheme::Tabby));
         keyboardTheme    = (KeyboardTheme)std::clamp((int)readDword(L"KeyboardTheme", 0), 0, 2);
+        keyboardForm     = (KeyboardForm)std::clamp((int)readDword(L"KeyboardForm", 0), 0, 1);
+        KeyboardLayout::form() = keyboardForm;
         eyeTheme         = (EyeColorTheme)std::clamp((int)readDword(L"EyeTheme", 0), 0, (int)EyeColorTheme::OliveGold);
         overrideSkinIris = readDword(L"OverrideSkinIris", 0) != 0;
         {
@@ -199,12 +204,14 @@ struct CatSettings {
         writeDword(L"EnableDragAnimation", enableDragAnimation ? 1 : 0);
         writeDword(L"LanguageEnglish", isEnglish ? 1 : 0);
         writeDword(L"PetInteraction", petInteraction ? 1 : 0);
+        writeDword(L"PurrSound", purrSound ? 1 : 0);
         writeDword(L"FullClickThrough", fullClickThrough ? 1 : 0);
         writeDword(L"AlwaysOnTop", alwaysOnTop ? 1 : 0);
         writeDword(L"RunAsAdmin", runAsAdmin ? 1 : 0);
         writeDword(L"ScalePct", (DWORD)(scale * 100.0f + 0.5f));
         writeDword(L"CoatTheme", (DWORD)coatTheme);
         writeDword(L"KeyboardTheme", (DWORD)keyboardTheme);
+        writeDword(L"KeyboardForm", (DWORD)keyboardForm);
         writeDword(L"EyeTheme", (DWORD)eyeTheme);
         writeDword(L"OverrideSkinIris", overrideSkinIris ? 1 : 0);
         {
@@ -481,7 +488,7 @@ public:
     void triggerKeyDown(PhysicalKey key, const CatSettings& settings, bool douniTyping = false,
                         const std::unordered_set<PhysicalKey>* activeKeys = nullptr) {
         double now = nowSeconds();
-        PhysicalKey vk = visualKeyOf(key);
+        PhysicalKey vk = KeyboardLayout::visualKeyForKey(key);
         keyGlow[vk] = 1.0f;
 
         Pt pt = KeyboardLayout::canvasPointForKey(vk);
@@ -490,7 +497,7 @@ public:
 
         (void)activeKeys;
 
-        if (prefersViewerLeftPaw(key)) {
+        if (KeyboardLayout::prefersViewerLeftPawForKey(key)) {
             recentLeftKey_ = vk;
             recentLeftTime_ = now;
             leftPaw.y.velocity -= 180.0f;
@@ -502,7 +509,7 @@ public:
 
         if (douniTyping) {
             Pt keyPt = KeyboardLayout::v2KeyCellCenter(vk);
-            bool useLeft = prefersViewerLeftPaw(vk);
+            bool useLeft = KeyboardLayout::prefersViewerLeftPawForKey(vk);
             douniSlapSide = useLeft ? 0 : 1;
             douniSlapTimer = 0.28f;
             douniMouseBlend.target = 0.0f;
@@ -558,8 +565,8 @@ public:
             pupilScale.target = 1.24f;
         } else {
             bodySquash.velocity -= 1.3f;
-            earTwitch.velocity += (prefersViewerLeftPaw(key) ? -3.8f : 3.8f);
-            headTilt.velocity += (prefersViewerLeftPaw(key) ? -1.4f : 1.4f);
+            earTwitch.velocity += (KeyboardLayout::prefersViewerLeftPawForKey(key) ? -3.8f : 3.8f);
+            headTilt.velocity += (KeyboardLayout::prefersViewerLeftPawForKey(key) ? -1.4f : 1.4f);
             pupilScale.target = 1.16f;
         }
         sleepiness = 0.0f;
@@ -940,7 +947,8 @@ public:
 
         std::vector<PhysicalKey> leftCands, rightCands;
         for (PhysicalKey k : orderedKeys) {
-            if (prefersViewerLeftPaw(k)) leftCands.push_back(k);
+            bool leftWell = KeyboardLayout::prefersViewerLeftPawForKey(k);
+            if (leftWell) leftCands.push_back(k);
             else rightCands.push_back(k);
         }
 
@@ -1037,7 +1045,7 @@ public:
             bool leftHeldNow = false;
             bool rightHeldNow = false;
             for (PhysicalKey k : activeKeys) {
-                if (prefersViewerLeftPaw(k)) leftHeldNow = true;
+                if (KeyboardLayout::prefersViewerLeftPawForKey(k)) leftHeldNow = true;
                 else rightHeldNow = true;
             }
             if (douniSlapTimer <= 0.08f) {
@@ -1360,7 +1368,7 @@ public:
 
         // 8. Keycap glow decay
         std::unordered_set<PhysicalKey> visualActive;
-        for (PhysicalKey k : activeKeys) visualActive.insert(visualKeyOf(k));
+        for (PhysicalKey k : activeKeys) visualActive.insert(KeyboardLayout::visualKeyForKey(k));
         for (auto it = keyGlow.begin(); it != keyGlow.end(); ) {
             if (visualActive.count(it->first)) {
                 it->second = 1.0f;

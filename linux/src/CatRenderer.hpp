@@ -1306,6 +1306,17 @@ private:
     }
 
     static std::string keycapLegend(PhysicalKey k) {
+        if (KeyboardLayout::form() == KeyboardForm::Advantage360) {
+            switch (k) {
+                case PhysicalKey::Equal: return "+";
+                case PhysicalKey::Grave: return "`";
+                case PhysicalKey::LeftBracket: return "{";
+                case PhysicalKey::RightBracket: return "}";
+                case PhysicalKey::Quote: return "\"";
+                case PhysicalKey::LeftCommand: return "Meta";
+                default: break;
+            }
+        }
         switch (k) {
             case PhysicalKey::Escape: return "ESC";
             case PhysicalKey::Tab: return "⇥";
@@ -1319,6 +1330,11 @@ private:
             case PhysicalKey::LeftCommand:
             case PhysicalKey::RightCommand: return "Super";
             case PhysicalKey::Backspace: return "⌫";
+            case PhysicalKey::ForwardDelete: return "Del";
+            case PhysicalKey::Home: return "Home";
+            case PhysicalKey::End: return "End";
+            case PhysicalKey::PageUp: return "PgUp";
+            case PhysicalKey::PageDown: return "PgDn";
             case PhysicalKey::Enter: return "↵";
             case PhysicalKey::Space: return "";
             default: return keyBadgeLabel(k);
@@ -1326,16 +1342,23 @@ private:
     }
 
     static void drawKeyboard(cairo_t* cr, const CatPhysics& physics, const KeyboardSkinSpec& kbSkin, EyeColorTheme eyeTheme, bool showLegends, bool marquee, bool flipped = false) {
-        Pt tl = KeyboardLayout::screenQuadPoint(-0.012f, -0.04f);
-        Pt tr = KeyboardLayout::screenQuadPoint(1.012f, -0.04f);
-        Pt bl = KeyboardLayout::screenQuadPoint(-0.016f, 1.04f);
-        Pt br = KeyboardLayout::screenQuadPoint(1.016f, 1.04f);
+        const auto& decks = KeyboardLayout::deckRects();
+        const auto& firstDeck = decks.front();
+        const auto& lastDeck = decks.back();
+        Pt tl = KeyboardLayout::screenQuadPoint(firstDeck.topU0, firstDeck.v0);
+        Pt br = KeyboardLayout::screenQuadPoint(lastDeck.bottomU1, lastDeck.v1);
         constexpr float depth = 4.5f;
 
-        drawQuadPath(cr, {tl.x, tl.y + depth + 2}, {tr.x, tr.y + depth + 2},
-                         {br.x, br.y + depth + 3}, {bl.x, bl.y + depth + 3});
-        cairo_set_source_rgba(cr, 0, 0, 0, 0.22);
-        cairo_fill(cr);
+        for (const auto& deck : decks) {
+            Pt dtl = KeyboardLayout::screenQuadPoint(deck.topU0, deck.v0);
+            Pt dtr = KeyboardLayout::screenQuadPoint(deck.topU1, deck.v0);
+            Pt dbl = KeyboardLayout::screenQuadPoint(deck.bottomU0, deck.v1);
+            Pt dbr = KeyboardLayout::screenQuadPoint(deck.bottomU1, deck.v1);
+            drawQuadPath(cr, {dtl.x, dtl.y + depth + 2}, {dtr.x, dtr.y + depth + 2},
+                             {dbr.x, dbr.y + depth + 3}, {dbl.x, dbl.y + depth + 3});
+            cairo_set_source_rgba(cr, 0, 0, 0, 0.22);
+            cairo_fill(cr);
+        }
 
         RGBA baseCol   = { kbSkin.base.r, kbSkin.base.g, kbSkin.base.b, kbSkin.base.a };
         RGBA deckCol   = { kbSkin.deck.r, kbSkin.deck.g, kbSkin.deck.b, kbSkin.deck.a };
@@ -1344,17 +1367,24 @@ private:
         RGBA accentCol = { kbSkin.accent.r, kbSkin.accent.g, kbSkin.accent.b, kbSkin.accent.a };
 
         cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
-        drawQuadPath(cr, {tl.x, tl.y + depth}, {tr.x, tr.y + depth}, {br.x, br.y + depth}, {bl.x, bl.y + depth});
-        setCol(cr, baseCol);
-        cairo_fill_preserve(cr);
-        cairo_set_line_width(cr, 2.5);
-        cairo_stroke(cr);
+        for (const auto& deck : decks) {
+            Pt dtl = KeyboardLayout::screenQuadPoint(deck.topU0, deck.v0);
+            Pt dtr = KeyboardLayout::screenQuadPoint(deck.topU1, deck.v0);
+            Pt dbl = KeyboardLayout::screenQuadPoint(deck.bottomU0, deck.v1);
+            Pt dbr = KeyboardLayout::screenQuadPoint(deck.bottomU1, deck.v1);
+            drawQuadPath(cr, {dtl.x, dtl.y + depth}, {dtr.x, dtr.y + depth},
+                             {dbr.x, dbr.y + depth}, {dbl.x, dbl.y + depth});
+            setCol(cr, baseCol);
+            cairo_fill_preserve(cr);
+            cairo_set_line_width(cr, 2.5);
+            cairo_stroke(cr);
 
-        drawQuadPath(cr, tl, tr, br, bl);
-        setCol(cr, deckCol);
-        cairo_fill_preserve(cr);
-        cairo_set_line_width(cr, 2.0);
-        cairo_stroke(cr);
+            drawQuadPath(cr, dtl, dtr, dbr, dbl);
+            setCol(cr, deckCol);
+            cairo_fill_preserve(cr);
+            cairo_set_line_width(cr, 2.0);
+            cairo_stroke(cr);
+        }
 
         constexpr float padU = 0.0028f;
         constexpr float padV = 0.014f;
@@ -1373,7 +1403,13 @@ private:
         float bandLen2 = bandDx * bandDx + bandDy * bandDy;
         if (marquee) {
             cairo_save(cr);
-            drawQuadPath(cr, tl, tr, br, bl);
+            for (const auto& deck : decks) {
+                drawQuadPath(cr,
+                    KeyboardLayout::screenQuadPoint(deck.topU0, deck.v0),
+                    KeyboardLayout::screenQuadPoint(deck.topU1, deck.v0),
+                    KeyboardLayout::screenQuadPoint(deck.bottomU1, deck.v1),
+                    KeyboardLayout::screenQuadPoint(deck.bottomU0, deck.v1));
+            }
             cairo_clip(cr);
             cairo_pattern_t* band = cairo_pattern_create_linear(tl.x, tl.y, br.x, br.y);
             for (int i = 0; i < 24; ++i) {
@@ -1402,10 +1438,11 @@ private:
             auto it = physics.keyGlow.find(cap.key);
             if (it != physics.keyGlow.end()) glow = it->second;
 
-            float su0 = (1.0f - (cap.xUnits + cap.widthUnits)) + padU;
-            float su1 = (1.0f - cap.xUnits) - padU;
-            float sv0 = (1.0f - (cap.row + 1) / 5.0f) + padV;
-            float sv1 = (1.0f - cap.row / 5.0f) - padV;
+            KeyboardKeyRect rect = KeyboardLayout::keyRect(cap);
+            float su0 = (1.0f - (rect.x + rect.width)) + padU;
+            float su1 = (1.0f - rect.x) - padU;
+            float sv0 = (1.0f - (rect.y + rect.height)) + padV;
+            float sv1 = (1.0f - rect.y) - padV;
 
             float dy = glow * 1.9f;
             Pt kTL = KeyboardLayout::screenQuadPoint(su0, sv0); kTL.y += dy;

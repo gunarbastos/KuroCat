@@ -60,6 +60,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var settingsWindow: SettingsWindowController?
     private var skinManagerWindow: SkinBatchDeleteWindowController?
     private var updatePromptController: UpdatePromptWindowController?
+    private let purrAudio = PurrAudio()
 
     // MARK: - Hourly Announcement
     private var minuteTimer: Timer?
@@ -144,6 +145,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         renderCadence = .paused
         windowWatchdogTimer?.invalidate()
         minuteTimer?.invalidate()
+        purrAudio.stop()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         InputEngine.shared.flushStats()
         InputEngine.shared.stop()
@@ -242,6 +244,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func handleScreenOrSystemSleep() {
         screensAsleep = true
+        purrAudio.stop()
         configureRenderTimer(for: .paused)
     }
 
@@ -397,12 +400,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     private func pollMusicStateIfNeeded(now: CFTimeInterval) {
-        guard CatSettings.shared.autoHeadphonesOnMusic else {
-            if cachedMusicPlaying {
-                cachedMusicPlaying = false
-                musicAudioSustainedSince = 0
-                overlayWindow.catView.physics.isMusicPlaying = false
-            }
+        guard CatSettings.shared.autoHeadphonesOnMusic && !purrAudio.isStreaming else {
+            cachedMusicPlaying = false
+            musicAudioSustainedSince = 0
+            overlayWindow.catView.physics.isMusicPlaying = false
             return
         }
         if now - lastMusicCheckTime < 1.0 { return }
@@ -431,11 +432,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func renderTick() {
         guard isPetVisible, !screensAsleep else {
+            purrAudio.stop()
             configureRenderTimer(for: .paused)
             return
         }
         let now = CACurrentMediaTime()
         if updateFullscreenAutoHide(now: now) {
+            purrAudio.stop()
             configureRenderTimer(for: .fullscreenHidden)
             return
         }
@@ -455,6 +458,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let wasToastActive = view.toastActive
         physics.step(dt: dt, windowFrameInScreen: physicsFrame)
         view.updateHoverAndClickThrough()
+        purrAudio.update(
+            requestedLevel: PurrAudio.pettingLevel(head: physics.petHeadIntensity, body: physics.petBodyIntensity),
+            enabled: CatSettings.shared.purrSound,
+            dt: TimeInterval(dt)
+        )
         view.tickToast(dt: dt)
 
         let lastDirectInput = max(input.lastKeyActivityTime, input.lastMouseClickTime, lastDemoKeyTime)
@@ -665,6 +673,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         websiteItem.target = self
         menu.addItem(websiteItem)
 
+        let keyboardFormMenu = NSMenu()
+        for (title, form) in [
+            (tr("紧凑型 65%", "Compact 65%"), KeyboardForm.compact65),
+            (tr("Kinesis Advantage 360 分体", "Kinesis Advantage 360 Split"), KeyboardForm.advantage360)
+        ] {
+            let item = NSMenuItem(title: title, action: #selector(selectKeyboardForm(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = NSNumber(value: form.rawValue)
+            item.state = settings.keyboardForm == form ? .on : .off
+            keyboardFormMenu.addItem(item)
+        }
+        let keyboardFormParent = NSMenuItem(title: tr("键盘造型", "Keyboard Shape"), action: nil, keyEquivalent: "")
+        keyboardFormParent.submenu = keyboardFormMenu
+        menu.addItem(keyboardFormParent)
+
         let levelKbItem = NSMenuItem(
             title: tr("键盘水平摆放（平行屏幕）", "Level Keyboard (Parallel to Screen)"),
             action: #selector(toggleLevelKeyboard),
@@ -867,6 +890,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             wakeToActive(immediateRedraw: true)
             syncWindowTopmost()
         } else {
+            purrAudio.stop()
             configureRenderTimer(for: .paused)
             overlayWindow.orderOut(nil)
         }
@@ -1048,6 +1072,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleLevelKeyboard() {
         CatSettings.shared.levelKeyboard.toggle()
+        wakeToActive(immediateRedraw: true)
+        settingsWindow?.refresh()
+    }
+
+    @objc private func selectKeyboardForm(_ sender: NSMenuItem) {
+        guard let value = sender.representedObject as? NSNumber,
+              let form = KeyboardForm(rawValue: value.intValue) else { return }
+        CatSettings.shared.keyboardForm = form
         wakeToActive(immediateRedraw: true)
         settingsWindow?.refresh()
     }

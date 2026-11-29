@@ -21,6 +21,7 @@ cp "$ROOT/kurocat" "$PKG_DIR/usr/bin/kurocat"
 chmod 755 "$PKG_DIR/usr/bin/kurocat"
 cp "$ROOT/kurocat.desktop" "$PKG_DIR/usr/share/applications/kurocat.desktop"
 cp "$ROOT/kurocat.svg" "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/kurocat.svg"
+cp "$ROOT/kurocat-tray.svg" "$PKG_DIR/usr/share/icons/hicolor/scalable/apps/kurocat-tray.svg"
 
 INSTALLED_KB="$(du -sk "$PKG_DIR/usr" | cut -f1)"
 
@@ -34,7 +35,8 @@ Section: utils
 Priority: optional
 Architecture: ${ARCH}
 Installed-Size: ${INSTALLED_KB}
-Depends: libc6 (>= 2.28), libgtk-3-0 (>= 3.22) | libgtk-3-0t64, libcairo2, libx11-6, libxi6
+Depends: libc6 (>= 2.28), libgtk-3-0 (>= 3.22) | libgtk-3-0t64, libcairo2, libx11-6, libxi6, libgstreamer1.0-0, gstreamer1.0-plugins-base, gstreamer1.0-plugins-good, gstreamer1.0-pulseaudio | gstreamer1.0-alsa
+Recommends: libayatana-appindicator3-1 | libappindicator3-1
 Maintainer: chanke17 <chanke17@users.noreply.github.com>
 Homepage: https://github.com/chanke17/KuroCat
 Description: KuroCat native desktop keyboard & mouse cat pet

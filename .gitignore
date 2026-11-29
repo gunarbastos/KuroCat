@@ -11,3 +11,5 @@ linux/*.tar.gz
 preview.png
 preview_siamese.png
 *.log
+__pycache__/
+*.pyc

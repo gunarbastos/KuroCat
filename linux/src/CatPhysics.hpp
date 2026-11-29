@@ -59,6 +59,7 @@ struct CatSettings {
     bool isEnglish = false;
     bool isEditMode = false; // runtime-only interactive resize & rotate box
     bool petInteraction = true;
+    bool purrSound = true;
     bool fullClickThrough = false;
     bool alwaysOnTop = true;
     // 60fps redraws of a translucent window overload software compositors (统信 UOS / 麒麟 on
@@ -67,6 +68,7 @@ struct CatSettings {
     float scale = 1.0f;
     CatCoatTheme coatTheme = CatCoatTheme::ClassicBlack;
     KeyboardTheme keyboardTheme = KeyboardTheme::ClassicMilk;
+    KeyboardForm keyboardForm = KeyboardForm::Compact65;
     EyeColorTheme eyeTheme = EyeColorTheme::NeonChartreuse;
     bool overrideSkinIris = false;
     // Content id of the imported .kurocat skin in use; empty = the built-in coatTheme.
@@ -122,12 +124,14 @@ struct CatSettings {
                 else if (k == "enableDragAnimation") enableDragAnimation = (std::stoi(v) != 0);
                 else if (k == "isEnglish") isEnglish = (std::stoi(v) != 0);
                 else if (k == "petInteraction") petInteraction = (std::stoi(v) != 0);
+                else if (k == "purrSound") purrSound = (std::stoi(v) != 0);
                 else if (k == "fullClickThrough") fullClickThrough = (std::stoi(v) != 0);
                 else if (k == "alwaysOnTop") alwaysOnTop = (std::stoi(v) != 0);
                 else if (k == "highFrameRate") highFrameRate = (std::stoi(v) != 0);
                 else if (k == "scale") scale = std::clamp(std::stof(v), 0.45f, 2.50f);
                 else if (k == "coatTheme") coatTheme = (CatCoatTheme)std::clamp(std::stoi(v), 0, 3);
                 else if (k == "keyboardTheme") keyboardTheme = (KeyboardTheme)std::clamp(std::stoi(v), 0, 2);
+                else if (k == "keyboardForm") keyboardForm = (KeyboardForm)std::clamp(std::stoi(v), 0, 1);
                 else if (k == "eyeTheme") eyeTheme = (EyeColorTheme)std::clamp(std::stoi(v), 0, 5);
                 else if (k == "overrideSkinIris") overrideSkinIris = (std::stoi(v) != 0);
                 else if (k == "customSkin") customSkin = v.size() == 16 && v.find_first_not_of("0123456789abcdef") == std::string::npos ? v : "";
@@ -141,6 +145,7 @@ struct CatSettings {
             } catch (...) {}
         }
         KeyboardLayout::levelKeyboard() = levelKeyboard;
+        KeyboardLayout::form() = keyboardForm;
     }
 
     void save() const {
@@ -171,12 +176,14 @@ struct CatSettings {
           << "enableDragAnimation=" << (enableDragAnimation ? 1 : 0) << "\n"
           << "isEnglish=" << (isEnglish ? 1 : 0) << "\n"
           << "petInteraction=" << (petInteraction ? 1 : 0) << "\n"
+          << "purrSound=" << (purrSound ? 1 : 0) << "\n"
           << "fullClickThrough=" << (fullClickThrough ? 1 : 0) << "\n"
           << "alwaysOnTop=" << (alwaysOnTop ? 1 : 0) << "\n"
           << "highFrameRate=" << (highFrameRate ? 1 : 0) << "\n"
           << "scale=" << scale << "\n"
           << "coatTheme=" << (int)coatTheme << "\n"
           << "keyboardTheme=" << (int)keyboardTheme << "\n"
+          << "keyboardForm=" << (int)keyboardForm << "\n"
           << "eyeTheme=" << (int)eyeTheme << "\n"
           << "overrideSkinIris=" << (overrideSkinIris ? 1 : 0) << "\n"
           << "customSkin=" << customSkin << "\n"
@@ -431,14 +438,14 @@ public:
                         const InputEngine* engine = nullptr) {
         (void)engine;
         double now = nowSeconds();
-        PhysicalKey vk = visualKeyOf(key);
+        PhysicalKey vk = KeyboardLayout::visualKeyForKey(key);
         keyGlow[vk] = 1.0f;
 
         Pt pt = KeyboardLayout::canvasPointForKey(vk);
         hasLastTypedPoint_ = true;
         lastTypedPoint_ = pt;
 
-        if (prefersViewerLeftPaw(key)) {
+        if (KeyboardLayout::prefersViewerLeftPawForKey(key)) {
             recentLeftKey_ = vk;
             recentLeftTime_ = now;
             leftPaw.y.velocity -= 180.0f;
@@ -450,7 +457,7 @@ public:
 
         if (typingStyle == SkinTypingStyle::Douni) {
             Pt keyPt = KeyboardLayout::v2KeyCellCenter(vk);
-            bool useLeft = prefersViewerLeftPaw(vk);
+            bool useLeft = KeyboardLayout::prefersViewerLeftPawForKey(vk);
             douniSlapSide = useLeft ? 0 : 1;
             douniSlapTimer = 0.28f;
             douniMouseBlend.target = 0.0f;
@@ -506,8 +513,8 @@ public:
             pupilScale.target = 1.24f;
         } else {
             bodySquash.velocity -= 1.3f;
-            earTwitch.velocity += (prefersViewerLeftPaw(key) ? -3.8f : 3.8f);
-            headTilt.velocity += (prefersViewerLeftPaw(key) ? -1.4f : 1.4f);
+            earTwitch.velocity += (KeyboardLayout::prefersViewerLeftPawForKey(key) ? -3.8f : 3.8f);
+            headTilt.velocity += (KeyboardLayout::prefersViewerLeftPawForKey(key) ? -1.4f : 1.4f);
             pupilScale.target = 1.16f;
         }
         sleepiness = 0.0f;
@@ -887,7 +894,8 @@ public:
 
         std::vector<PhysicalKey> leftCands, rightCands;
         for (PhysicalKey k : orderedKeys) {
-            if (prefersViewerLeftPaw(k)) leftCands.push_back(k);
+            bool leftWell = KeyboardLayout::prefersViewerLeftPawForKey(k);
+            if (leftWell) leftCands.push_back(k);
             else rightCands.push_back(k);
         }
 
@@ -991,7 +999,7 @@ public:
             bool leftHeldNow = false;
             bool rightHeldNow = false;
             for (PhysicalKey k : activeKeys) {
-                if (prefersViewerLeftPaw(k)) leftHeldNow = true;
+                if (KeyboardLayout::prefersViewerLeftPawForKey(k)) leftHeldNow = true;
                 else rightHeldNow = true;
             }
             if (douniSlapTimer <= 0.08f) {
@@ -1307,7 +1315,7 @@ public:
         tailPhase += dt * (1.85f + kpmBoost + petBoost + hunt * 2.8f + anger * 3.5f + agilityBoost - sleepiness * 1.1f);
 
         std::unordered_set<PhysicalKey> visualActive;
-        for (PhysicalKey k : activeKeys) visualActive.insert(visualKeyOf(k));
+        for (PhysicalKey k : activeKeys) visualActive.insert(KeyboardLayout::visualKeyForKey(k));
         for (auto it = keyGlow.begin(); it != keyGlow.end(); ) {
             if (visualActive.count(it->first)) { it->second = 1.0f; ++it; }
             else {

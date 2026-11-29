@@ -1186,6 +1186,7 @@ enum CatRenderer {
         let showLegends: Bool
         let flipped: Bool
         let levelKeyboard: Bool
+        let keyboardForm: KeyboardForm
         let scale: CGSize
     }
 
@@ -1261,7 +1262,8 @@ enum CatRenderer {
     ) {
         let scale = currentRasterScale(in: ctx)
         let style = KeyboardStyle(kbSkin: kbSkin, showLegends: showLegends, flipped: flipped,
-                                  levelKeyboard: KeyboardLayout.levelKeyboard, scale: scale)
+                                  levelKeyboard: KeyboardLayout.levelKeyboard,
+                                  keyboardForm: KeyboardLayout.form, scale: scale)
         if keyboardArtwork?.style != style {
             keyboardArtwork = makeKeyboardArtwork(style: style)
             marqueeCycleCache = nil
@@ -1358,20 +1360,34 @@ enum CatRenderer {
     }
 
     private static func makeKeyboardArtwork(style: KeyboardStyle) -> KeyboardArtwork {
-        let tl = KeyboardLayout.screenQuadPoint(su: -0.012, sv: -0.04)
-        let tr = KeyboardLayout.screenQuadPoint(su: 1.012, sv: -0.04)
-        let bl = KeyboardLayout.screenQuadPoint(su: -0.016, sv: 1.04)
-        let br = KeyboardLayout.screenQuadPoint(su: 1.016, sv: 1.04)
+        let decks = KeyboardLayout.deckRects
+        let firstDeck = decks[0]
+        let lastDeck = decks[decks.count - 1]
+        let tl = KeyboardLayout.screenQuadPoint(su: firstDeck.topU0, sv: firstDeck.v0)
+        let br = KeyboardLayout.screenQuadPoint(su: lastDeck.bottomU1, sv: lastDeck.v1)
 
         let caseDepth: CGFloat = 4.5
 
-        let shadowPath = roundedQuadPath(
-            tl: CGPoint(x: tl.x, y: tl.y + caseDepth + 2),
-            tr: CGPoint(x: tr.x, y: tr.y + caseDepth + 2),
-            br: CGPoint(x: br.x, y: br.y + caseDepth + 3),
-            bl: CGPoint(x: bl.x, y: bl.y + caseDepth + 3),
-            radius: 6
-        )
+        let shadowPath = CGMutablePath()
+        let lowerChassis = CGMutablePath()
+        let topChassis = CGMutablePath()
+        for deck in decks {
+            let dtl = KeyboardLayout.screenQuadPoint(su: deck.topU0, sv: deck.v0)
+            let dtr = KeyboardLayout.screenQuadPoint(su: deck.topU1, sv: deck.v0)
+            let dbl = KeyboardLayout.screenQuadPoint(su: deck.bottomU0, sv: deck.v1)
+            let dbr = KeyboardLayout.screenQuadPoint(su: deck.bottomU1, sv: deck.v1)
+            shadowPath.addPath(roundedQuadPath(
+                tl: CGPoint(x: dtl.x, y: dtl.y + caseDepth + 2),
+                tr: CGPoint(x: dtr.x, y: dtr.y + caseDepth + 2),
+                br: CGPoint(x: dbr.x, y: dbr.y + caseDepth + 3),
+                bl: CGPoint(x: dbl.x, y: dbl.y + caseDepth + 3), radius: 6))
+            lowerChassis.addPath(roundedQuadPath(
+                tl: CGPoint(x: dtl.x, y: dtl.y + caseDepth),
+                tr: CGPoint(x: dtr.x, y: dtr.y + caseDepth),
+                br: CGPoint(x: dbr.x, y: dbr.y + caseDepth),
+                bl: CGPoint(x: dbl.x, y: dbl.y + caseDepth), radius: 5.5))
+            topChassis.addPath(roundedQuadPath(tl: dtl, tr: dtr, br: dbr, bl: dbl, radius: 5.0))
+        }
 
         // Dark 3D chassis lower lip (built-in or imported .kurokb / keyboard.json skin!)
         let kb = style.kbSkin
@@ -1381,14 +1397,6 @@ enum CatRenderer {
         let keyBorderColor = kb.keyBorder.ns
         let accentColor = kb.accent.ns
 
-        let lowerChassis = roundedQuadPath(
-            tl: CGPoint(x: tl.x, y: tl.y + caseDepth),
-            tr: CGPoint(x: tr.x, y: tr.y + caseDepth),
-            br: CGPoint(x: br.x, y: br.y + caseDepth),
-            bl: CGPoint(x: bl.x, y: bl.y + caseDepth),
-            radius: 5.5
-        )
-        let topChassis = roundedQuadPath(tl: tl, tr: tr, br: br, bl: bl, radius: 5.0)
         let bounds = shadowPath.boundingBoxOfPath.union(lowerChassis.boundingBoxOfPath)
             .union(topChassis.boundingBoxOfPath).insetBy(dx: -2, dy: -2)
         let chassis = KeyboardBitmap(bounds: bounds, scale: style.scale) { ctx in
@@ -1414,10 +1422,11 @@ enum CatRenderer {
 
         let keys = KeyboardLayout.keycaps.map { cap -> KeyboardKeyArtwork in
             // 180° rotated to face the cat: su = 1 - u, sv = 1 - v
-            let su0 = (1.0 - (cap.xUnits + cap.widthUnits)) + padU
-            let su1 = (1.0 - cap.xUnits) - padU
-            let sv0 = (1.0 - CGFloat(cap.row + 1) / 5.0) + padV
-            let sv1 = (1.0 - CGFloat(cap.row) / 5.0) - padV
+            let rect = KeyboardLayout.keyRect(for: cap)
+            let su0 = (1.0 - (rect.x + rect.width)) + padU
+            let su1 = (1.0 - rect.x) - padU
+            let sv0 = (1.0 - (rect.y + rect.height)) + padV
+            let sv1 = (1.0 - rect.y) - padV
 
             let kTL = KeyboardLayout.screenQuadPoint(su: su0, sv: sv0)
             let kTR = KeyboardLayout.screenQuadPoint(su: su1, sv: sv0)
@@ -5297,6 +5306,17 @@ enum CatRenderer {
     // MARK: - Geometry & Color Helpers
 
     private static func keycapLegend(_ key: PhysicalKey) -> String {
+        if KeyboardLayout.form == .advantage360 {
+            switch key {
+            case .equal: return "+"
+            case .grave: return "`"
+            case .leftBracket: return "{"
+            case .rightBracket: return "}"
+            case .quote: return "\""
+            case .leftCommand: return "Meta"
+            default: break
+            }
+        }
         switch key {
         case .escape: return "ESC"
         case .tab: return "⇥"
@@ -5306,6 +5326,11 @@ enum CatRenderer {
         case .leftOption, .rightOption: return "⌥"
         case .leftCommand, .rightCommand: return "⌘"
         case .backspace: return "⌫"
+        case .forwardDelete: return "Del"
+        case .home: return "Home"
+        case .end: return "End"
+        case .pageUp: return "PgUp"
+        case .pageDown: return "PgDn"
         case .enter: return "↵"
         case .space: return ""
         default: return key.badgeLabel

@@ -62,6 +62,7 @@
   - **Click-Through & Launch at Login**: Transparent areas pass clicks through automatically; toggle **Full Click-Through** for competitive gaming, **Launch at Login**, and auto-update notifications.
 - **🎨 Skins, Themes & Stats**
   - Built-in skins (Classic Black, Siamese, American Shorthair, Orange & White, Brown Mackerel Tabby) plus community `.kurocat` skins & `.kurokb` keyboards.
+  - Switch between the original compact 65% keyboard and a built-in Kinesis Advantage 360-style split form; both use the same keyboard themes and imported `.kurokb` colors.
   - 3 keyboard themes, 6+ eye colors, 5 scale levels, daily keystroke counter, and live KPM stats.
 
 <details>
@@ -141,10 +142,12 @@ Supports **Ubuntu 20.04+ / Debian 11+ / Deepin / UOS / Kylin / Arch / Fedora**:
 <summary>❓ Linux / Wayland / Build from Source</summary>
 
 - **Wayland sessions**: Run `sudo usermod -aG input $USER` once and re-login to enable kernel-level `evdev` capture.
+- **Native KDE/Wayland tray menu**: install the AppIndicator runtime (`sudo dnf install libayatana-appindicator-gtk3` on Fedora/Nobara, or `sudo apt install libayatana-appindicator3-1` on Debian/Ubuntu). KuroCat falls back to the legacy tray API when it is unavailable.
 - **Kylin blocks `.deb` install?** Set *Security Center → App Protection / Execution Control* to Warn or Off, or use `install.sh`.
 - **Build from source (including LoongArch)**:
   ```bash
-  sudo apt install g++ pkg-config libgtk-3-dev libcairo2-dev libx11-dev libxi-dev
+  sudo apt install g++ pkg-config libgtk-3-dev libcairo2-dev libx11-dev libxi-dev \
+    libgstreamer1.0-dev libgstreamer-plugins-base1.0-dev
   cd linux && chmod +x build.sh build_deb.sh
   ./build.sh        # Compile binary
   ./build_deb.sh    # Package .deb installer

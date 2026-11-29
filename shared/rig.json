@@ -21,5 +21,35 @@
     "lieSquash": 0.42,
     "squashWiden": 0.55,
     "lieWiden": 0.03
+  },
+  "keyboardForms": {
+    "advantage360": {
+      "_doc": "Normalized keyboard-space geometry for the built-in split form. Both renderers and paw targets consume these generated constants.",
+      "deckLeftU0": -0.015,
+      "deckLeftU1": 0.475,
+      "deckRightU0": 0.525,
+      "deckRightU1": 1.015,
+      "deckV0": -0.04,
+      "deckV1": 1.04,
+      "wellLeftStart": 0.025,
+      "wellRightStart": 0.535,
+      "wellWidth": 0.44,
+      "keyWidth": 0.064,
+      "rowStart": 0.045,
+      "rowStep": 0.155,
+      "keyHeight": 0.11,
+      "bowlDepth": 0.045,
+      "bowlExponent": 1.55,
+      "bottomRowY": 0.66,
+      "bottomKeyWidth": 0.075,
+      "bottomKeyHeight": 0.045,
+      "thumbLeftX": 0.215,
+      "thumbRightX": 0.555,
+      "thumbColumnStep": 0.08,
+      "thumbRowStart": 0.755,
+      "thumbRowStep": 0.115,
+      "thumbWidth": 0.07,
+      "thumbHeight": 0.10
+    }
   }
 }

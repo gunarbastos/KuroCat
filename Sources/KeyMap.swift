@@ -16,7 +16,7 @@ enum PhysicalKey: String, Hashable, CaseIterable {
     // Row 4: Modifiers & Space
     case leftControl, leftOption, leftCommand, space, rightCommand, rightOption, fn, arrowLeft, arrowDown, arrowRight
     // Extra function / nav keys (mapped cleanly onto top/edge key positions)
-    case grave, rightControl, forwardDelete
+    case grave, rightControl, forwardDelete, home, end, pageUp, pageDown
     case f1, f2, f3, f4, f5, f6, f7, f8, f9, f10, f11, f12
 
     /// Short, clean keycap badge label matching mechanical keycap aesthetics.
@@ -38,6 +38,10 @@ enum PhysicalKey: String, Hashable, CaseIterable {
         case .equal: return "="
         case .backspace: return "⌫"
         case .forwardDelete: return "⌦"
+        case .home: return "HOME"
+        case .end: return "END"
+        case .pageUp: return "PGUP"
+        case .pageDown: return "PGDN"
         case .tab: return "⇥"
         case .q: return "Q"
         case .w: return "W"
@@ -106,6 +110,10 @@ enum PhysicalKey: String, Hashable, CaseIterable {
         case .grave: return .escape
         case .forwardDelete: return .backspace
         case .rightControl: return .fn
+        case .home: return .arrowLeft
+        case .end: return .arrowRight
+        case .pageUp: return .arrowUp
+        case .pageDown: return .arrowDown
         case .f1: return .k1
         case .f2: return .k2
         case .f3: return .k3
@@ -209,6 +217,10 @@ enum PhysicalKey: String, Hashable, CaseIterable {
         case 0x44: return .f11
         case 0x45: return .f12
         case 0x4C: return .forwardDelete
+        case 0x4A: return .home
+        case 0x4B: return .pageUp
+        case 0x4D: return .end
+        case 0x4E: return .pageDown
         case 0x4F: return .arrowRight
         case 0x50: return .arrowLeft
         case 0x51: return .arrowDown
@@ -325,6 +337,10 @@ enum PhysicalKey: String, Hashable, CaseIterable {
         case 109: return .f10
         case 111: return .f12
         case 117: return .forwardDelete
+        case 115: return .home
+        case 116: return .pageUp
+        case 119: return .end
+        case 121: return .pageDown
         case 118: return .f4
         case 120: return .f2
         case 122: return .f1
@@ -352,10 +368,23 @@ struct VisualKeycap {
     }
 }
 
+enum KeyboardForm: Int, CaseIterable {
+    case compact65 = 0
+    case advantage360 = 1
+}
+
+struct KeyboardKeyRect {
+    let x, y, width, height: CGFloat
+}
+
+struct KeyboardDeckRect {
+    let topU0, topU1, bottomU0, bottomU1, v0, v1: CGFloat
+}
+
 /// Complete 65% mini mechanical keyboard layout facing the cat (180° rotated relative to viewer),
 /// matching the reference video's Spacebar closest to the cat, amber Enter on left, and amber Esc at bottom-right!
 enum KeyboardLayout {
-    static let keycaps: [VisualKeycap] = {
+    private static let compactKeycaps: [VisualKeycap] = {
         let rows: [[(PhysicalKey, CGFloat, Bool)]] = [
             // Row 0: 15.0u total (Esc is amber -> lands at bottom-right corner when facing cat!)
             [
@@ -412,16 +441,123 @@ enum KeyboardLayout {
         return result
     }()
 
-    static let lookup: [PhysicalKey: VisualKeycap] = {
+    private static let compactLookup: [PhysicalKey: VisualKeycap] = {
         var dict: [PhysicalKey: VisualKeycap] = [:]
-        for cap in keycaps {
+        for cap in compactKeycaps {
             dict[cap.key] = cap
         }
         return dict
     }()
 
+    private static let advantageRows: [[PhysicalKey]] = [
+        [.equal, .k1, .k2, .k3, .k4, .k5],
+        [.k6, .k7, .k8, .k9, .k0, .minus],
+        [.tab, .q, .w, .e, .r, .t],
+        [.y, .u, .i, .o, .p, .backslash],
+        [.escape, .a, .s, .d, .f, .g],
+        [.h, .j, .k, .l, .semicolon, .quote],
+        [.leftShift, .z, .x, .c, .v, .b],
+        [.n, .m, .comma, .period, .slash, .rightShift],
+        [.grave, .capsLock, .arrowLeft, .arrowRight],
+        [.arrowUp, .arrowDown, .leftBracket, .rightBracket]
+    ]
+    private static let advantageLeftThumbs: [PhysicalKey] = [
+        .backspace, .forwardDelete, .leftControl, .leftOption, .home, .end
+    ]
+    private static let advantageRightThumbs: [PhysicalKey] = [
+        .pageDown, .pageUp, .leftCommand, .rightControl, .enter, .space
+    ]
+    private static let advantageKeycaps: [VisualKeycap] = {
+        var result: [VisualKeycap] = []
+        for (group, row) in advantageRows.enumerated() {
+            for (column, key) in row.enumerated() {
+                result.append(VisualKeycap(key: key, row: group / 2,
+                                           xUnits: CGFloat(column) / CGFloat(row.count),
+                                           widthUnits: 1.0 / CGFloat(row.count),
+                                           isAmberAccent: key == .escape))
+            }
+        }
+        for key in advantageLeftThumbs {
+            result.append(VisualKeycap(key: key, row: 5, xUnits: 0, widthUnits: 0, isAmberAccent: false))
+        }
+        for key in advantageRightThumbs {
+            result.append(VisualKeycap(key: key, row: 5, xUnits: 0, widthUnits: 0, isAmberAccent: key == .enter))
+        }
+        return result
+    }()
+    private static let advantageLookup: [PhysicalKey: VisualKeycap] = {
+        Dictionary(uniqueKeysWithValues: advantageKeycaps.map { ($0.key, $0) })
+    }()
+
+    static var keycaps: [VisualKeycap] {
+        form == .advantage360 ? advantageKeycaps : compactKeycaps
+    }
+    static var lookup: [PhysicalKey: VisualKeycap] {
+        form == .advantage360 ? advantageLookup : compactLookup
+    }
+
     /// When true (default), keyboard sits level/parallel to the screen edge; when false, uses classic angled perspective.
     static var levelKeyboard: Bool = true
+    static var form: KeyboardForm = .compact65
+
+    static func visualKey(for key: PhysicalKey) -> PhysicalKey {
+        guard form == .advantage360 else { return key.visualKey }
+        switch key {
+        case .rightCommand: return .leftCommand
+        case .rightOption: return .leftOption
+        case .f1, .f2, .f3, .f4, .f5, .f6, .f7, .f8, .f9, .f10, .f11, .f12:
+            return key.visualKey
+        default: return key
+        }
+    }
+
+    static func keyRect(for cap: VisualKeycap) -> KeyboardKeyRect {
+        guard form == .advantage360 else {
+            return KeyboardKeyRect(x: cap.xUnits, y: CGFloat(cap.row) / 5.0,
+                                   width: cap.widthUnits, height: 1.0 / 5.0)
+        }
+        for (group, keys) in advantageRows.enumerated() {
+            guard let column = keys.firstIndex(of: cap.key) else { continue }
+            let row = group / 2
+            let half = group % 2
+            let start = half == 0 ? KuroRig.advantage360WellLeftStart : KuroRig.advantage360WellRightStart
+            let width = row == 4 ? KuroRig.advantage360BottomKeyWidth : KuroRig.advantage360KeyWidth
+            let localX = CGFloat(column) / CGFloat(keys.count - 1)
+            let step = (KuroRig.advantage360WellWidth - width) / CGFloat(keys.count - 1)
+            let bowl = CGFloat(Foundation.pow(Double(abs(localX - 0.5) * 2.0), Double(KuroRig.advantage360BowlExponent))) * KuroRig.advantage360BowlDepth
+            let baseY = row == 4 ? KuroRig.advantage360BottomRowY
+                                 : KuroRig.advantage360RowStart + CGFloat(row) * KuroRig.advantage360RowStep
+            return KeyboardKeyRect(x: start + CGFloat(column) * step, y: baseY + bowl,
+                                   width: width,
+                                   height: row == 4 ? KuroRig.advantage360BottomKeyHeight : KuroRig.advantage360KeyHeight)
+        }
+        let thumbHalf: Int
+        let thumbIndex: Int
+        if let index = advantageLeftThumbs.firstIndex(of: cap.key) {
+            thumbHalf = 0; thumbIndex = index
+        } else if let index = advantageRightThumbs.firstIndex(of: cap.key) {
+            thumbHalf = 1; thumbIndex = index
+        } else {
+            return KeyboardKeyRect(x: 0.47, y: 0.47, width: 0.06, height: 0.06)
+        }
+        let x0 = thumbHalf == 0 ? KuroRig.advantage360ThumbLeftX : KuroRig.advantage360ThumbRightX
+        return KeyboardKeyRect(
+            x: x0 + CGFloat(thumbIndex % 3) * KuroRig.advantage360ThumbColumnStep,
+            y: KuroRig.advantage360ThumbRowStart + CGFloat(thumbIndex / 3) * KuroRig.advantage360ThumbRowStep,
+            width: KuroRig.advantage360ThumbWidth,
+            height: KuroRig.advantage360ThumbHeight
+        )
+    }
+
+    static var deckRects: [KeyboardDeckRect] {
+        if form == .advantage360 {
+            return [
+                KeyboardDeckRect(topU0: KuroRig.advantage360DeckLeftU0, topU1: KuroRig.advantage360DeckLeftU1, bottomU0: KuroRig.advantage360DeckLeftU0, bottomU1: KuroRig.advantage360DeckLeftU1, v0: KuroRig.advantage360DeckV0, v1: KuroRig.advantage360DeckV1),
+                KeyboardDeckRect(topU0: KuroRig.advantage360DeckRightU0, topU1: KuroRig.advantage360DeckRightU1, bottomU0: KuroRig.advantage360DeckRightU0, bottomU1: KuroRig.advantage360DeckRightU1, v0: KuroRig.advantage360DeckV0, v1: KuroRig.advantage360DeckV1)
+            ]
+        }
+        return [KeyboardDeckRect(topU0: -0.012, topU1: 1.012, bottomU0: -0.016, bottomU1: 1.016, v0: -0.04, v1: 1.04)]
+    }
 
     /// Screen-space keyboard quad point (su in 0..1 left-to-right, sv in 0..1 top-to-bottom).
     static func screenQuadPoint(su: CGFloat, sv: CGFloat) -> CGPoint {
@@ -459,12 +595,18 @@ enum KeyboardLayout {
     }
 
     static func canvasPoint(for key: PhysicalKey) -> CGPoint {
-        let vk = key.visualKey
+        let vk = visualKey(for: key)
         if let cap = lookup[vk] {
-            let c = cap.normalizedCenter
-            return canvasPoint(u: c.x, v: c.y)
+            let r = keyRect(for: cap)
+            return canvasPoint(u: r.x + r.width * 0.5, v: r.y + r.height * 0.5)
         }
         return canvasPoint(u: 0.5, v: 0.5)
+    }
+
+    static func prefersLeftPaw(for key: PhysicalKey) -> Bool {
+        guard form == .advantage360, let cap = lookup[visualKey(for: key)] else { return key.prefersLeftPaw }
+        let r = keyRect(for: cap)
+        return r.x + r.width * 0.5 >= 0.5
     }
 
     /// Bilinear interpolation on Xiao Douni Video 2's angled hand-drawn keyboard surface (`u` left→right, `v` top→bottom in 832x720 V2Space).
@@ -490,7 +632,7 @@ enum KeyboardLayout {
             let sv = wellV0 + (wellV1 - wellV0) * (3.5 / 4.0)
             return (3, 2, v2KbPoint(u: su, v: sv))
         }
-        guard let cap = lookup[vk] else {
+        guard let cap = compactLookup[vk] else {
             let su = wellU0 + (wellU1 - wellU0) * (3.5 / 8.0)
             let sv = wellV0 + (wellV1 - wellV0) * (1.5 / 4.0)
             return (1, 3, v2KbPoint(u: su, v: sv))

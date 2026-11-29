@@ -1322,6 +1322,17 @@ private:
     // MARK: - Mini 65% Mechanical Keyboard (180° facing the cat)
 
     static std::wstring keycapLegend(PhysicalKey k) {
+        if (KeyboardLayout::form() == KeyboardForm::Advantage360) {
+            switch (k) {
+                case PhysicalKey::Equal: return L"+";
+                case PhysicalKey::Grave: return L"`";
+                case PhysicalKey::LeftBracket: return L"{";
+                case PhysicalKey::RightBracket: return L"}";
+                case PhysicalKey::Quote: return L"\"";
+                case PhysicalKey::LeftCommand: return L"Meta";
+                default: break;
+            }
+        }
         switch (k) {
             case PhysicalKey::Escape: return L"ESC";
             case PhysicalKey::Tab: return L"\u21E5";
@@ -1335,6 +1346,11 @@ private:
             case PhysicalKey::LeftCommand:
             case PhysicalKey::RightCommand: return L"Win";
             case PhysicalKey::Backspace: return L"\u232B";
+            case PhysicalKey::ForwardDelete: return L"Del";
+            case PhysicalKey::Home: return L"Home";
+            case PhysicalKey::End: return L"End";
+            case PhysicalKey::PageUp: return L"PgUp";
+            case PhysicalKey::PageDown: return L"PgDn";
             case PhysicalKey::Enter: return L"\u21B5";
             case PhysicalKey::Space: return L"";
             default: return keyBadgeLabel(k);
@@ -1343,17 +1359,22 @@ private:
 
     static void drawKeyboard(Gdiplus::Graphics& g, const CatPhysics& physics, const KeyboardSkinSpec& kbSkin, EyeColorTheme eyeTheme, bool showLegends, bool marquee, bool flipped = false) {
         using namespace Gdiplus;
-        Pt tl = KeyboardLayout::screenQuadPoint(-0.012f, -0.04f);
-        Pt tr = KeyboardLayout::screenQuadPoint(1.012f, -0.04f);
-        Pt bl = KeyboardLayout::screenQuadPoint(-0.016f, 1.04f);
-        Pt br = KeyboardLayout::screenQuadPoint(1.016f, 1.04f);
+        const auto& decks = KeyboardLayout::deckRects();
+        const auto& firstDeck = decks.front();
+        const auto& lastDeck = decks.back();
+        Pt tl = KeyboardLayout::screenQuadPoint(firstDeck.topU0, firstDeck.v0);
+        Pt br = KeyboardLayout::screenQuadPoint(lastDeck.bottomU1, lastDeck.v1);
         constexpr float depth = 4.5f;
 
         // Shadow
-        {
+        for (const auto& deck : decks) {
+            Pt dtl = KeyboardLayout::screenQuadPoint(deck.topU0, deck.v0);
+            Pt dtr = KeyboardLayout::screenQuadPoint(deck.topU1, deck.v0);
+            Pt dbl = KeyboardLayout::screenQuadPoint(deck.bottomU0, deck.v1);
+            Pt dbr = KeyboardLayout::screenQuadPoint(deck.bottomU1, deck.v1);
             GraphicsPath sp;
-            addQuadPoly(sp, {tl.x, tl.y + depth + 2}, {tr.x, tr.y + depth + 2},
-                            {br.x, br.y + depth + 3}, {bl.x, bl.y + depth + 3});
+            addQuadPoly(sp, {dtl.x, dtl.y + depth + 2}, {dtr.x, dtr.y + depth + 2},
+                            {dbr.x, dbr.y + depth + 3}, {dbl.x, dbl.y + depth + 3});
             SolidBrush sb(Color(56, 0, 0, 0));
             g.FillPath(&sb, &sp);
         }
@@ -1364,21 +1385,27 @@ private:
         Color borderCol = col(kbSkin.keyBorder);
         Color accentCol = col(kbSkin.accent);
 
-        {
+        GraphicsPath deckPath;
+        for (const auto& deck : decks) {
+            Pt dtl = KeyboardLayout::screenQuadPoint(deck.topU0, deck.v0);
+            Pt dtr = KeyboardLayout::screenQuadPoint(deck.topU1, deck.v0);
+            Pt dbl = KeyboardLayout::screenQuadPoint(deck.bottomU0, deck.v1);
+            Pt dbr = KeyboardLayout::screenQuadPoint(deck.bottomU1, deck.v1);
             GraphicsPath lp;
-            addQuadPoly(lp, {tl.x, tl.y + depth}, {tr.x, tr.y + depth}, {br.x, br.y + depth}, {bl.x, bl.y + depth});
+            addQuadPoly(lp, {dtl.x, dtl.y + depth}, {dtr.x, dtr.y + depth},
+                            {dbr.x, dbr.y + depth}, {dbl.x, dbl.y + depth});
             SolidBrush bb(baseCol);
             Pen bp(baseCol, 2.5f); bp.SetLineJoin(LineJoinRound);
             g.FillPath(&bb, &lp);
             g.DrawPath(&bp, &lp);
-        }
-        GraphicsPath deckPath;
-        addQuadPoly(deckPath, tl, tr, br, bl);
-        {
+
+            addQuadPoly(deckPath, dtl, dtr, dbr, dbl);
+            GraphicsPath top;
+            addQuadPoly(top, dtl, dtr, dbr, dbl);
             SolidBrush db(deckCol);
             Pen dp(deckCol, 2.0f); dp.SetLineJoin(LineJoinRound);
-            g.FillPath(&db, &deckPath);
-            g.DrawPath(&dp, &deckPath);
+            g.FillPath(&db, &top);
+            g.DrawPath(&dp, &top);
         }
 
         // MARK: - Marquee backlight
@@ -1440,10 +1467,11 @@ private:
             if (it != physics.keyGlow.end()) glow = it->second;
 
             // 180° rotated to face the cat
-            float su0 = (1.0f - (cap.xUnits + cap.widthUnits)) + padU;
-            float su1 = (1.0f - cap.xUnits) - padU;
-            float sv0 = (1.0f - (cap.row + 1) / 5.0f) + padV;
-            float sv1 = (1.0f - cap.row / 5.0f) - padV;
+            KeyboardKeyRect rect = KeyboardLayout::keyRect(cap);
+            float su0 = (1.0f - (rect.x + rect.width)) + padU;
+            float su1 = (1.0f - rect.x) - padU;
+            float sv0 = (1.0f - (rect.y + rect.height)) + padV;
+            float sv1 = (1.0f - rect.y) - padV;
 
             float dy = glow * 1.9f;
             Pt kTL = KeyboardLayout::screenQuadPoint(su0, sv0); kTL.y += dy;

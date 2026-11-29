@@ -23,7 +23,7 @@ if ! VERSION_OUT="$("$HERE/kurocat" --version 2>&1)"; then
     echo "常见原因：" >&2
     echo "  1. CPU 架构不匹配：当前电脑是 $(uname -m)。x86_64/兆芯/海光 请下载 x86_64 包，" >&2
     echo "     飞腾/鲲鹏/麒麟 ARM 电脑 请下载 arm64 包；龙芯（loongarch64/mips64）暂不支持。" >&2
-    echo "  2. 缺少图形库：请在应用商店或终端安装 libgtk-3-0 和 libxi6。" >&2
+    echo "  2. 缺少运行库：请安装 libgtk-3-0、libxi6、libgstreamer1.0-0 和 GStreamer 音频插件。" >&2
     exit 1
 fi
 
@@ -35,6 +35,7 @@ pkill -x kurocat >/dev/null 2>&1 || true
 install -m 755 "$HERE/kurocat" "$BIN_DIR/kurocat.new"
 mv -f "$BIN_DIR/kurocat.new" "$BIN_DIR/kurocat"
 [ -f "$HERE/kurocat.svg" ] && install -m 644 "$HERE/kurocat.svg" "$ICON_DIR/kurocat.svg"
+[ -f "$HERE/kurocat-tray.svg" ] && install -m 644 "$HERE/kurocat-tray.svg" "$ICON_DIR/kurocat-tray.svg"
 
 # 写入「开始菜单 / 启动器」图标（同名文件会覆盖系统里旧的 .deb 版本入口）
 if [ -f "$HERE/kurocat.desktop" ]; then

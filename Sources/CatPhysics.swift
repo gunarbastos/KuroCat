@@ -154,6 +154,9 @@ final class CatSettings {
     var petInteraction: Bool {
         didSet { UserDefaults.standard.set(petInteraction, forKey: "KuroCat.PetInteraction") }
     }
+    var purrSound: Bool {
+        didSet { UserDefaults.standard.set(purrSound, forKey: "KuroCat.PurrSound") }
+    }
     var fullClickThrough: Bool {
         didSet { UserDefaults.standard.set(fullClickThrough, forKey: "KuroCat.FullClickThrough") }
     }
@@ -172,6 +175,12 @@ final class CatSettings {
     }
     var keyboardTheme: KeyboardTheme {
         didSet { UserDefaults.standard.set(keyboardTheme.rawValue, forKey: "KuroCat.KeyboardTheme") }
+    }
+    var keyboardForm: KeyboardForm {
+        didSet {
+            UserDefaults.standard.set(keyboardForm.rawValue, forKey: "KuroCat.KeyboardForm")
+            KeyboardLayout.form = keyboardForm
+        }
     }
     var eyeTheme: EyeColorTheme {
         didSet { UserDefaults.standard.set(eyeTheme.rawValue, forKey: "KuroCat.EyeTheme") }
@@ -251,6 +260,7 @@ final class CatSettings {
         enableDragAnimation = d.object(forKey: "KuroCat.EnableDragAnimation") as? Bool ?? true
         language = d.string(forKey: "KuroCat.Language") ?? "zh"
         petInteraction = d.object(forKey: "KuroCat.PetInteraction") as? Bool ?? true
+        purrSound = d.object(forKey: "KuroCat.PurrSound") as? Bool ?? true
         fullClickThrough = d.object(forKey: "KuroCat.FullClickThrough") as? Bool ?? false
         fullScreenOverlay = d.object(forKey: "KuroCat.FullScreenOverlay") as? Bool ?? true
         hourlyAnnouncement = d.object(forKey: "KuroCat.HourlyAnnouncement") as? Bool ?? true
@@ -258,6 +268,8 @@ final class CatSettings {
         scale = savedScale > 0.3 ? CGFloat(savedScale) : 1.0
         coatTheme = CatCoatTheme(rawValue: d.string(forKey: "KuroCat.CoatTheme") ?? "") ?? .classicBlack
         keyboardTheme = KeyboardTheme(rawValue: d.string(forKey: "KuroCat.KeyboardTheme") ?? "") ?? .classicMilk
+        keyboardForm = KeyboardForm(rawValue: d.object(forKey: "KuroCat.KeyboardForm") as? Int ?? 0) ?? .compact65
+        KeyboardLayout.form = keyboardForm
         let savedEye = d.string(forKey: "KuroCat.EyeTheme") ?? ""
         eyeTheme = EyeColorTheme.saved(savedEye)
         overrideSkinIris = d.object(forKey: "KuroCat.OverrideSkinIris") as? Bool ?? false
@@ -561,7 +573,7 @@ final class CatPhysics {
 
     func triggerKeyDown(_ key: PhysicalKey, at timestamp: CFTimeInterval? = nil) {
         let now = timestamp ?? CACurrentMediaTime()
-        let vk = key.visualKey
+        let vk = KeyboardLayout.visualKey(for: key)
         keyGlow[vk] = 1.0
 
         let pt = KeyboardLayout.canvasPoint(for: vk)
@@ -569,10 +581,10 @@ final class CatPhysics {
 
         // Snap memory to the appropriate paw with lively bounce velocity
         let active = InputEngine.shared.activeKeys
-        let leftHeld = active.contains { $0.prefersLeftPaw }
-        let rightHeld = active.contains { !$0.prefersLeftPaw }
+        let leftHeld = active.contains { KeyboardLayout.prefersLeftPaw(for: $0) }
+        let rightHeld = active.contains { !KeyboardLayout.prefersLeftPaw(for: $0) }
 
-        if key.prefersLeftPaw {
+        if KeyboardLayout.prefersLeftPaw(for: key) {
             recentLeftKey = (vk, now)
             leftPaw.y.velocity -= 180
         } else if !rightHeld || !leftHeld {
@@ -586,7 +598,7 @@ final class CatPhysics {
         // Expressive micro-reactions
         if CatSettings.shared.activeSkin.typingStyle == .douni {
             let keyPt = KeyboardLayout.v2KeyCellCenter(for: vk)
-            let useLeft = vk.prefersLeftPaw
+            let useLeft = KeyboardLayout.prefersLeftPaw(for: vk)
             douniSlapSide = useLeft ? 0 : 1
             douniSlapTimer = 0.28
             douniMouseBlend.target = 0
@@ -642,8 +654,8 @@ final class CatPhysics {
             pupilScale.target = 1.24
         } else {
             bodySquash.velocity -= 1.3
-            earTwitch.velocity += (key.prefersLeftPaw ? -3.8 : 3.8)
-            headTilt.velocity += (key.prefersLeftPaw ? -1.4 : 1.4)
+            earTwitch.velocity += (KeyboardLayout.prefersLeftPaw(for: key) ? -3.8 : 3.8)
+            headTilt.velocity += (KeyboardLayout.prefersLeftPaw(for: key) ? -1.4 : 1.4)
             pupilScale.target = 1.16
         }
 
@@ -1106,7 +1118,7 @@ final class CatPhysics {
         var leftCandidates: [PhysicalKey] = []
         var rightCandidates: [PhysicalKey] = []
         for k in orderedKeys {
-            if k.prefersLeftPaw { leftCandidates.append(k) }
+            if KeyboardLayout.prefersLeftPaw(for: k) { leftCandidates.append(k) }
             else { rightCandidates.append(k) }
         }
 
@@ -1206,8 +1218,8 @@ final class CatPhysics {
         let usesDouniDesk = isDouniSkin || activeSkin.renderStyle == .beagle
         if isDouniTyping {
             douniSlapTimer = max(0, douniSlapTimer - dt)
-            let leftHeldNow = activeKeys.contains { $0.prefersLeftPaw }
-            let rightHeldNow = activeKeys.contains { !$0.prefersLeftPaw }
+            let leftHeldNow = activeKeys.contains { KeyboardLayout.prefersLeftPaw(for: $0) }
+            let rightHeldNow = activeKeys.contains { !KeyboardLayout.prefersLeftPaw(for: $0) }
             if douniSlapTimer <= 0.08 {
                 if !leftHeldNow {
                     douniLeftRaise.target = 0
@@ -1548,7 +1560,7 @@ final class CatPhysics {
 
         // 8. Update per-keycap glows
         if !activeKeys.isEmpty || !keyGlow.isEmpty {
-            let visualActive = Set(activeKeys.map { $0.visualKey })
+            let visualActive = Set(activeKeys.map { KeyboardLayout.visualKey(for: $0) })
             for (k, v) in keyGlow {
                 if visualActive.contains(k) {
                     keyGlow[k] = 1.0
@@ -2564,5 +2576,30 @@ enum KuroRig {
     static let lieSquash: CGFloat = 0.42
     static let squashWiden: CGFloat = 0.55
     static let lieWiden: CGFloat = 0.03
+    static let advantage360DeckLeftU0: CGFloat = -0.015
+    static let advantage360DeckLeftU1: CGFloat = 0.475
+    static let advantage360DeckRightU0: CGFloat = 0.525
+    static let advantage360DeckRightU1: CGFloat = 1.015
+    static let advantage360DeckV0: CGFloat = -0.04
+    static let advantage360DeckV1: CGFloat = 1.04
+    static let advantage360WellLeftStart: CGFloat = 0.025
+    static let advantage360WellRightStart: CGFloat = 0.535
+    static let advantage360WellWidth: CGFloat = 0.44
+    static let advantage360KeyWidth: CGFloat = 0.064
+    static let advantage360RowStart: CGFloat = 0.045
+    static let advantage360RowStep: CGFloat = 0.155
+    static let advantage360KeyHeight: CGFloat = 0.11
+    static let advantage360BowlDepth: CGFloat = 0.045
+    static let advantage360BowlExponent: CGFloat = 1.55
+    static let advantage360BottomRowY: CGFloat = 0.66
+    static let advantage360BottomKeyWidth: CGFloat = 0.075
+    static let advantage360BottomKeyHeight: CGFloat = 0.045
+    static let advantage360ThumbLeftX: CGFloat = 0.215
+    static let advantage360ThumbRightX: CGFloat = 0.555
+    static let advantage360ThumbColumnStep: CGFloat = 0.08
+    static let advantage360ThumbRowStart: CGFloat = 0.755
+    static let advantage360ThumbRowStep: CGFloat = 0.115
+    static let advantage360ThumbWidth: CGFloat = 0.07
+    static let advantage360ThumbHeight: CGFloat = 0.1
 }
 // </rig:generated>

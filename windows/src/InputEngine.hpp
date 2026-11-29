@@ -529,6 +529,8 @@ private:
             case PhysicalKey::LeftCommand: return VK_LWIN; case PhysicalKey::RightCommand: return VK_RWIN;
             case PhysicalKey::ArrowUp: return VK_UP; case PhysicalKey::ArrowDown: return VK_DOWN;
             case PhysicalKey::ArrowLeft: return VK_LEFT; case PhysicalKey::ArrowRight: return VK_RIGHT;
+            case PhysicalKey::Home: return VK_HOME; case PhysicalKey::End: return VK_END;
+            case PhysicalKey::PageUp: return VK_PRIOR; case PhysicalKey::PageDown: return VK_NEXT;
             case PhysicalKey::F1: return VK_F1; case PhysicalKey::F2: return VK_F2; case PhysicalKey::F3: return VK_F3;
             case PhysicalKey::F4: return VK_F4; case PhysicalKey::F5: return VK_F5; case PhysicalKey::F6: return VK_F6;
             case PhysicalKey::F7: return VK_F7; case PhysicalKey::F8: return VK_F8; case PhysicalKey::F9: return VK_F9;
@@ -564,6 +566,8 @@ private:
             {VK_LWIN, PhysicalKey::LeftCommand}, {VK_RWIN, PhysicalKey::RightCommand},
             {VK_UP, PhysicalKey::ArrowUp}, {VK_DOWN, PhysicalKey::ArrowDown},
             {VK_LEFT, PhysicalKey::ArrowLeft}, {VK_RIGHT, PhysicalKey::ArrowRight},
+            {VK_HOME, PhysicalKey::Home}, {VK_END, PhysicalKey::End},
+            {VK_PRIOR, PhysicalKey::PageUp}, {VK_NEXT, PhysicalKey::PageDown},
             {VK_F1, PhysicalKey::F1}, {VK_F2, PhysicalKey::F2}, {VK_F3, PhysicalKey::F3}, {VK_F4, PhysicalKey::F4},
             {VK_F5, PhysicalKey::F5}, {VK_F6, PhysicalKey::F6}, {VK_F7, PhysicalKey::F7}, {VK_F8, PhysicalKey::F8},
             {VK_F9, PhysicalKey::F9}, {VK_F10, PhysicalKey::F10}, {VK_F11, PhysicalKey::F11}, {VK_F12, PhysicalKey::F12},

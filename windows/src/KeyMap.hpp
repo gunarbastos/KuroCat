@@ -6,6 +6,7 @@
 #include <unordered_map>
 #include <algorithm>
 #include <cmath>
+#include "../../shared/Rig.hpp"
 
 struct Pt {
     float x = 0.0f;
@@ -18,7 +19,7 @@ enum class PhysicalKey {
     CapsLock, A, S, D, F, G, H, J, K, L, Semicolon, Quote, Enter,
     LeftShift, Z, X, C, V, B, N, M, Comma, Period, Slash, RightShift, ArrowUp,
     LeftControl, LeftOption, LeftCommand, Space, RightCommand, RightOption, Fn, ArrowLeft, ArrowDown, ArrowRight,
-    Grave, RightControl, ForwardDelete,
+    Grave, RightControl, ForwardDelete, Home, End, PageUp, PageDown,
     F1, F2, F3, F4, F5, F6, F7, F8, F9, F10, F11, F12,
     None
 };
@@ -35,6 +36,8 @@ inline std::wstring keyBadgeLabel(PhysicalKey k) {
         case PhysicalKey::Minus: return L"-"; case PhysicalKey::Equal: return L"=";
         case PhysicalKey::Backspace: return L"BK";
         case PhysicalKey::ForwardDelete: return L"DEL";
+        case PhysicalKey::Home: return L"HOME"; case PhysicalKey::End: return L"END";
+        case PhysicalKey::PageUp: return L"PGUP"; case PhysicalKey::PageDown: return L"PGDN";
         case PhysicalKey::Tab: return L"TAB";
         case PhysicalKey::Q: return L"Q"; case PhysicalKey::W: return L"W";
         case PhysicalKey::E: return L"E"; case PhysicalKey::R: return L"R";
@@ -86,6 +89,10 @@ inline PhysicalKey visualKeyOf(PhysicalKey k) {
         case PhysicalKey::Grave: return PhysicalKey::Escape;
         case PhysicalKey::ForwardDelete: return PhysicalKey::Backspace;
         case PhysicalKey::RightControl: return PhysicalKey::RightOption;
+        case PhysicalKey::Home: return PhysicalKey::ArrowLeft;
+        case PhysicalKey::End: return PhysicalKey::ArrowRight;
+        case PhysicalKey::PageUp: return PhysicalKey::ArrowUp;
+        case PhysicalKey::PageDown: return PhysicalKey::ArrowDown;
         case PhysicalKey::F1: return PhysicalKey::K1;
         case PhysicalKey::F2: return PhysicalKey::K2;
         case PhysicalKey::F3: return PhysicalKey::K3;
@@ -134,9 +141,13 @@ inline PhysicalKey mapRawInputKey(USHORT makeCode, USHORT flags, USHORT vkey) {
             case 0x35: return PhysicalKey::Slash;
             case 0x38: return PhysicalKey::RightOption;  // Right Alt
             case 0x48: return PhysicalKey::ArrowUp;
+            case 0x47: return PhysicalKey::Home;
+            case 0x49: return PhysicalKey::PageUp;
             case 0x4B: return PhysicalKey::ArrowLeft;
             case 0x4D: return PhysicalKey::ArrowRight;
+            case 0x4F: return PhysicalKey::End;
             case 0x50: return PhysicalKey::ArrowDown;
+            case 0x51: return PhysicalKey::PageDown;
             case 0x53: return PhysicalKey::ForwardDelete;
             case 0x5B: return PhysicalKey::LeftCommand;  // Left Win
             case 0x5C: return PhysicalKey::RightCommand; // Right Win
@@ -263,6 +274,14 @@ struct VisualKeycap {
     }
 };
 
+enum class KeyboardForm : int {
+    Compact65 = 0,
+    Advantage360 = 1
+};
+
+struct KeyboardKeyRect { float x, y, width, height; };
+struct KeyboardDeckRect { float topU0, topU1, bottomU0, bottomU1, v0, v1; };
+
 class KeyboardLayout {
 public:
     static bool& levelKeyboard() {
@@ -270,9 +289,61 @@ public:
         return v;
     }
 
+    static KeyboardForm& form() {
+        static KeyboardForm v = KeyboardForm::Compact65;
+        return v;
+    }
+
+    static KeyboardKeyRect keyRect(const VisualKeycap& cap) {
+        if (form() == KeyboardForm::Compact65) {
+            return {cap.xUnits, cap.row / 5.0f, cap.widthUnits, 1.0f / 5.0f};
+        }
+        int row = 0, col = 0, half = 0, count = 0;
+        if (findAdvantageWellKey(cap.key, row, col, half, count)) {
+            const float start = half == 0 ? kurorig::Advantage360WellLeftStart : kurorig::Advantage360WellRightStart;
+            const float width = row == 4 ? kurorig::Advantage360BottomKeyWidth : kurorig::Advantage360KeyWidth;
+            const float step = (kurorig::Advantage360WellWidth - width) / (float)(count - 1);
+            const float localX = (float)col / (float)(count - 1);
+            const float bowl = std::pow(std::abs(localX - 0.5f) * 2.0f, kurorig::Advantage360BowlExponent) * kurorig::Advantage360BowlDepth;
+            const float y = (row == 4 ? kurorig::Advantage360BottomRowY
+                                      : kurorig::Advantage360RowStart + row * kurorig::Advantage360RowStep) + bowl;
+            return {start + col * step, y, width,
+                    row == 4 ? kurorig::Advantage360BottomKeyHeight : kurorig::Advantage360KeyHeight};
+        }
+        int thumbIndex = findAdvantageThumbKey(cap.key, half);
+        if (thumbIndex >= 0) {
+            const float x0 = half == 0 ? kurorig::Advantage360ThumbLeftX : kurorig::Advantage360ThumbRightX;
+            return {x0 + (thumbIndex % 3) * kurorig::Advantage360ThumbColumnStep,
+                    kurorig::Advantage360ThumbRowStart + (thumbIndex / 3) * kurorig::Advantage360ThumbRowStep,
+                    kurorig::Advantage360ThumbWidth, kurorig::Advantage360ThumbHeight};
+        }
+        return {0.47f, 0.47f, 0.06f, 0.06f};
+    }
+
+    static const std::vector<KeyboardDeckRect>& deckRects() {
+        static const std::vector<KeyboardDeckRect> compact = {{-0.012f, 1.012f, -0.016f, 1.016f, -0.04f, 1.04f}};
+        static const std::vector<KeyboardDeckRect> advantage = {
+            {kurorig::Advantage360DeckLeftU0, kurorig::Advantage360DeckLeftU1, kurorig::Advantage360DeckLeftU0, kurorig::Advantage360DeckLeftU1, kurorig::Advantage360DeckV0, kurorig::Advantage360DeckV1},
+            {kurorig::Advantage360DeckRightU0, kurorig::Advantage360DeckRightU1, kurorig::Advantage360DeckRightU0, kurorig::Advantage360DeckRightU1, kurorig::Advantage360DeckV0, kurorig::Advantage360DeckV1}
+        };
+        return form() == KeyboardForm::Advantage360 ? advantage : compact;
+    }
+
     static const std::vector<VisualKeycap>& keycaps() {
-        static const std::vector<VisualKeycap> caps = build();
-        return caps;
+        return form() == KeyboardForm::Advantage360 ? advantageKeycaps() : compactKeycaps();
+    }
+
+    static PhysicalKey visualKeyForKey(PhysicalKey key) {
+        if (form() != KeyboardForm::Advantage360) return visualKeyOf(key);
+        switch (key) {
+            case PhysicalKey::RightCommand: return PhysicalKey::LeftCommand;
+            case PhysicalKey::RightOption: return PhysicalKey::LeftOption;
+            case PhysicalKey::F1: case PhysicalKey::F2: case PhysicalKey::F3: case PhysicalKey::F4:
+            case PhysicalKey::F5: case PhysicalKey::F6: case PhysicalKey::F7: case PhysicalKey::F8:
+            case PhysicalKey::F9: case PhysicalKey::F10: case PhysicalKey::F11: case PhysicalKey::F12:
+                return visualKeyOf(key);
+            default: return key;
+        }
     }
 
     static Pt screenQuadPoint(float su, float sv) {
@@ -295,14 +366,21 @@ public:
     }
 
     static Pt canvasPointForKey(PhysicalKey key) {
-        PhysicalKey vk = visualKeyOf(key);
+        PhysicalKey vk = visualKeyForKey(key);
         const auto& map = lookup();
         auto it = map.find(vk);
         if (it != map.end()) {
-            Pt c = it->second.normalizedCenter();
-            return canvasPoint(c.x, c.y);
+            KeyboardKeyRect r = keyRect(it->second);
+            return canvasPoint(r.x + r.width * 0.5f, r.y + r.height * 0.5f);
         }
         return canvasPoint(0.5f, 0.5f);
+    }
+
+    static bool prefersViewerLeftPawForKey(PhysicalKey key) {
+        auto it = lookup().find(visualKeyForKey(key));
+        if (it == lookup().end()) return prefersViewerLeftPaw(key);
+        KeyboardKeyRect r = keyRect(it->second);
+        return r.x + r.width * 0.5f >= 0.5f;
     }
 
     struct V2KeyCellInfo {
@@ -334,7 +412,7 @@ public:
             float sv = wellV0 + (wellV1 - wellV0) * (3.5f / 4.0f);
             return { 3, 2, v2KbPoint(su, sv) };
         }
-        const auto& map = lookup();
+        const auto& map = compactLookup();
         auto it = map.find(vk);
         if (it == map.end()) {
             float su = wellU0 + (wellU1 - wellU0) * (3.5f / 8.0f);
@@ -358,7 +436,56 @@ public:
     }
 
 private:
-    static std::vector<VisualKeycap> build() {
+    static const std::vector<std::vector<PhysicalKey>>& advantageRows() {
+        static const std::vector<std::vector<PhysicalKey>> rows = {
+            {PhysicalKey::Equal, PhysicalKey::K1, PhysicalKey::K2, PhysicalKey::K3, PhysicalKey::K4, PhysicalKey::K5},
+            {PhysicalKey::K6, PhysicalKey::K7, PhysicalKey::K8, PhysicalKey::K9, PhysicalKey::K0, PhysicalKey::Minus},
+            {PhysicalKey::Tab, PhysicalKey::Q, PhysicalKey::W, PhysicalKey::E, PhysicalKey::R, PhysicalKey::T},
+            {PhysicalKey::Y, PhysicalKey::U, PhysicalKey::I, PhysicalKey::O, PhysicalKey::P, PhysicalKey::Backslash},
+            {PhysicalKey::Escape, PhysicalKey::A, PhysicalKey::S, PhysicalKey::D, PhysicalKey::F, PhysicalKey::G},
+            {PhysicalKey::H, PhysicalKey::J, PhysicalKey::K, PhysicalKey::L, PhysicalKey::Semicolon, PhysicalKey::Quote},
+            {PhysicalKey::LeftShift, PhysicalKey::Z, PhysicalKey::X, PhysicalKey::C, PhysicalKey::V, PhysicalKey::B},
+            {PhysicalKey::N, PhysicalKey::M, PhysicalKey::Comma, PhysicalKey::Period, PhysicalKey::Slash, PhysicalKey::RightShift},
+            {PhysicalKey::Grave, PhysicalKey::CapsLock, PhysicalKey::ArrowLeft, PhysicalKey::ArrowRight},
+            {PhysicalKey::ArrowUp, PhysicalKey::ArrowDown, PhysicalKey::LeftBracket, PhysicalKey::RightBracket}
+        };
+        return rows;
+    }
+
+    static const std::vector<PhysicalKey>& advantageLeftThumbs() {
+        static const std::vector<PhysicalKey> keys = {PhysicalKey::Backspace, PhysicalKey::ForwardDelete,
+            PhysicalKey::LeftControl, PhysicalKey::LeftOption, PhysicalKey::Home, PhysicalKey::End};
+        return keys;
+    }
+
+    static const std::vector<PhysicalKey>& advantageRightThumbs() {
+        static const std::vector<PhysicalKey> keys = {PhysicalKey::PageDown, PhysicalKey::PageUp,
+            PhysicalKey::LeftCommand, PhysicalKey::RightControl, PhysicalKey::Enter, PhysicalKey::Space};
+        return keys;
+    }
+
+    static bool findAdvantageWellKey(PhysicalKey key, int& row, int& col, int& half, int& count) {
+        const auto& rows = advantageRows();
+        for (size_t i = 0; i < rows.size(); ++i) {
+            auto it = std::find(rows[i].begin(), rows[i].end(), key);
+            if (it == rows[i].end()) continue;
+            row = (int)i / 2; half = (int)i % 2; col = (int)(it - rows[i].begin()); count = (int)rows[i].size();
+            return true;
+        }
+        return false;
+    }
+
+    static int findAdvantageThumbKey(PhysicalKey key, int& half) {
+        const auto& left = advantageLeftThumbs();
+        auto li = std::find(left.begin(), left.end(), key);
+        if (li != left.end()) { half = 0; return (int)(li - left.begin()); }
+        const auto& right = advantageRightThumbs();
+        auto ri = std::find(right.begin(), right.end(), key);
+        if (ri != right.end()) { half = 1; return (int)(ri - right.begin()); }
+        return -1;
+    }
+
+    static std::vector<VisualKeycap> buildCompact() {
         struct Entry { PhysicalKey k; float w; bool amber; };
         const std::vector<std::vector<Entry>> rows = {
             // Row 0 (Esc amber -> bottom-right when facing cat)
@@ -415,12 +542,44 @@ private:
         return out;
     }
 
-    static const std::unordered_map<PhysicalKey, VisualKeycap>& lookup() {
+    static const std::vector<VisualKeycap>& compactKeycaps() {
+        static const std::vector<VisualKeycap> caps = buildCompact();
+        return caps;
+    }
+
+    static const std::vector<VisualKeycap>& advantageKeycaps() {
+        static const std::vector<VisualKeycap> caps = [] {
+            std::vector<VisualKeycap> out;
+            const auto& rows = advantageRows();
+            for (size_t i = 0; i < rows.size(); ++i) {
+                for (size_t col = 0; col < rows[i].size(); ++col) {
+                    PhysicalKey key = rows[i][col];
+                    out.push_back({key, (int)i / 2, (float)col / (float)rows[i].size(),
+                                   1.0f / (float)rows[i].size(), key == PhysicalKey::Escape});
+                }
+            }
+            for (PhysicalKey key : advantageLeftThumbs()) out.push_back({key, 5, 0, 0, false});
+            for (PhysicalKey key : advantageRightThumbs()) out.push_back({key, 5, 0, 0, key == PhysicalKey::Enter});
+            return out;
+        }();
+        return caps;
+    }
+
+    static const std::unordered_map<PhysicalKey, VisualKeycap>& compactLookup() {
         static const auto map = [] {
             std::unordered_map<PhysicalKey, VisualKeycap> m;
-            for (const auto& c : keycaps()) m[c.key] = c;
+            for (const auto& c : compactKeycaps()) m[c.key] = c;
             return m;
         }();
         return map;
+    }
+
+    static const std::unordered_map<PhysicalKey, VisualKeycap>& lookup() {
+        static const auto advantageMap = [] {
+            std::unordered_map<PhysicalKey, VisualKeycap> m;
+            for (const auto& c : advantageKeycaps()) m[c.key] = c;
+            return m;
+        }();
+        return form() == KeyboardForm::Advantage360 ? advantageMap : compactLookup();
     }
 };

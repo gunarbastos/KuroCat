@@ -20,6 +20,7 @@ private struct RenderedPose {
         let foreground: ForegroundAppearance
         let keyboard: KeyboardTheme
         let keyboardSkinId: String
+        let keyboardForm: KeyboardForm
         let showsLegends: Bool
         let levelKeyboard: Bool
         let marqueeMode: Int
@@ -95,6 +96,7 @@ private struct RenderedPose {
             foreground: fgAppearance,
             keyboard: kbTheme,
             keyboardSkinId: settings.activeKeyboardSkin.id,
+            keyboardForm: settings.keyboardForm,
             showsLegends: settings.showKeyLegends,
             levelKeyboard: settings.levelKeyboard,
             marqueeMode: settings.marqueeMode.rawValue,
@@ -1550,6 +1552,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var flipSwitch: KuroSwitchControl?
     private var angerSwitch: KuroSwitchControl?
     private var dragAnimSwitch: KuroSwitchControl?
+    private var petInteractionSwitch: KuroSwitchControl?
+    private var purrSoundSwitch: KuroSwitchControl?
     private var badgesSwitch: KuroSwitchControl?
     private var mouseBadgesSwitch: KuroSwitchControl?
     private var legendsSwitch: KuroSwitchControl?
@@ -1608,6 +1612,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         kbPopup = nil; eyePopup = nil; tabletPopup = nil; typingLimbPopup = nil
         obsPopup = nil; langSeg = nil
         whiteOutlineSwitch = nil; flipSwitch = nil; angerSwitch = nil; dragAnimSwitch = nil
+        petInteractionSwitch = nil; purrSoundSwitch = nil
         badgesSwitch = nil; mouseBadgesSwitch = nil; legendsSwitch = nil; marqueeSwitch = nil
         marqueeModePopup = nil
         levelKeyboardSwitch = nil; fullscreenOverlaySwitch = nil; clickThroughSwitch = nil
@@ -1888,7 +1893,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 card.addSubview(makeBtn(tr("重置位置", "Reset"), variant: .secondary, action: #selector(onTapResetPose), frame: NSRect(x: 386, y: r7 + 8, width: 78, height: 24)))
             }
         } else if activeTab == 1 {
-            addCard(rows: 10) { card, rh in
+            addCard(rows: 12) { card, rh in
                 card.addSubview(makeLabel(tr("拎起拖拽动画", "Scruff-Drag Lift Animation"), yPos: 3, width: 360))
                 let dragSw = makeSwitch(s.enableDragAnimation, action: #selector(onToggleDragAnim), yPos: 3)
                 card.addSubview(dragSw); dragAnimSwitch = dragSw
@@ -1969,6 +1974,18 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 tabP.target = self
                 tabP.action = #selector(onTabletSelected)
                 card.addSubview(tabP); tabletPopup = tabP
+                addRowDivider(card, yPos: r9 + rh)
+
+                let r10 = 3 + rh * 10
+                card.addSubview(makeLabel(tr("摸猫互动与咕噜特效", "Petting & Purr Sparkles"), yPos: r10, width: 360))
+                let petSw = makeSwitch(s.petInteraction, action: #selector(onTogglePetInteraction), yPos: r10)
+                card.addSubview(petSw); petInteractionSwitch = petSw
+                addRowDivider(card, yPos: r10 + rh)
+
+                let r11 = 3 + rh * 11
+                card.addSubview(makeLabel(tr("播放咕噜声", "Play Purr Sound"), yPos: r11, width: 360))
+                let purrSw = makeSwitch(s.purrSound, action: #selector(onTogglePurrSound), yPos: r11)
+                card.addSubview(purrSw); purrSoundSwitch = purrSw
             }
         } else {
             addCard(rows: 9) { card, rh in
@@ -2255,6 +2272,16 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func onToggleAnger() {
         CatSettings.shared.enableAnger = (angerSwitch?.isOn == true)
+        onSettingsChanged?()
+    }
+
+    @objc private func onTogglePetInteraction() {
+        CatSettings.shared.petInteraction = (petInteractionSwitch?.isOn == true)
+        onSettingsChanged?()
+    }
+
+    @objc private func onTogglePurrSound() {
+        CatSettings.shared.purrSound = (purrSoundSwitch?.isOn == true)
         onSettingsChanged?()
     }
 
