@@ -92,6 +92,7 @@ struct LinuxApp {
     LinuxGamepadInput gamepadInput;
     GtkWidget* gamepadPrompt = nullptr;
     std::string gamepadID;
+    std::uint64_t gamepadActivitySerial = 0;
     bool gamepadDeferred = false;
     SkinLibrary skins;
     KeyboardSkinLibrary kbLibrary;
@@ -128,6 +129,7 @@ struct LinuxApp {
     GtkWidget* setLegendsChk = nullptr;
     GtkWidget* setMarqueeChk = nullptr;
     GtkWidget* setGamepadCombo = nullptr;
+    GtkWidget* setCombineControllerChk = nullptr;
     GtkWidget* setLevelKeyboardChk = nullptr;
     GtkWidget* setTypingLimbCombo = nullptr;
     GtkWidget* setTabletCombo = nullptr;
@@ -475,6 +477,7 @@ static void updateInputShape(LinuxApp& app) {
                 (int)((kurorig::GamepadHitBottom - kurorig::GamepadHitTop + 2 * padding) * s)
             };
             cairo_region_union_rectangle(reg, &gamepadBox);
+            if (app.physics.combinesControllerKeyboard()) cairo_region_union_rectangle(reg, &kbBox);
         } else {
             cairo_region_union_rectangle(reg, &kbBox);
         }
@@ -2021,6 +2024,7 @@ static void refreshSettingsWindow(LinuxApp& app) {
     setChk(app.setLegendsChk, app.settings.showKeyLegends);
     setChk(app.setMarqueeChk, app.settings.keyboardMarquee);
     if (app.setGamepadCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setGamepadCombo),app.settings.gamepad.mode);
+    setChk(app.setCombineControllerChk, app.settings.combineControllerKeyboard);
     setChk(app.setLevelKeyboardChk, app.settings.levelKeyboard);
     setChk(app.setTopmostChk, app.settings.alwaysOnTop);
     setChk(app.setAutohideChk, app.settings.autoHideFullscreen);
@@ -2149,7 +2153,7 @@ static void showSettingsWindow() {
         g_app->setCoatCombo = g_app->setDeleteSkinBtn = g_app->setBatchDeleteSkinBtn = g_app->setSkinsDirLabel = g_app->setResetSkinsDirBtn = g_app->setEyeCombo = g_app->setKbCombo = g_app->setDeleteKbBtn = nullptr;
         g_app->setScaleSlider = g_app->setScaleLabel = g_app->setRotSlider = g_app->setRotLabel = nullptr;
         g_app->setFlipChk = g_app->setOutlineChk = g_app->setAngerChk = g_app->setPetChk = g_app->setPurrSoundChk = g_app->setAlwaysHuntChk = nullptr;
-        g_app->setGamepadCombo = nullptr;
+        g_app->setGamepadCombo = g_app->setCombineControllerChk = nullptr;
         g_app->setBadgesChk = g_app->setMouseBadgesChk = g_app->setLegendsChk = g_app->setMarqueeChk = g_app->setLevelKeyboardChk = g_app->setTypingLimbCombo = nullptr;
         g_app->setTabletCombo = g_app->setTopmostChk = g_app->setAutohideChk = g_app->setAutoHeadphonesChk = g_app->setClickThroughChk = nullptr;
         g_app->setAutostartChk = g_app->setHighFpsChk = g_app->setDesktopCombo = g_app->setObsCombo = g_app->setObsHideChk = g_app->setLangCombo = nullptr;
@@ -2565,6 +2569,21 @@ static void showSettingsWindow() {
             g_app->settings.save();
         }),nullptr);
         gtk_grid_attach(GTK_GRID(g),app.setGamepadCombo,1,r++,2,1);
+
+        app.setCombineControllerChk = gtk_check_button_new_with_label(
+            tr("组合手柄与键盘", "Combine Controller and Keyboard", "Совмещать геймпад и клавиатуру"));
+        gtk_widget_set_tooltip_text(app.setCombineControllerChk,
+            tr("手柄连接时同时显示键鼠；前爪跟随最近输入，暂时禁用后脚和尾巴打字。",
+               "Keep keyboard and mouse visible with a controller; the front paws follow the latest input while hind-foot and tail typing are temporarily disabled.",
+               "Показывает клавиатуру и мышь вместе с геймпадом; передние лапы следуют последнему вводу, задняя лапа и хвост временно не печатают."));
+        g_signal_connect(app.setCombineControllerChk,"toggled",G_CALLBACK(+[](GtkToggleButton* button,gpointer) {
+            if (g_app->settingsUpdating) return;
+            g_app->settings.combineControllerKeyboard = gtk_toggle_button_get_active(button);
+            g_app->settings.save();
+            if (g_app->drawArea) gtk_widget_queue_draw(g_app->drawArea);
+            updateInputShape(*g_app);
+        }),nullptr);
+        gtk_grid_attach(GTK_GRID(g),app.setCombineControllerChk,0,r++,3,1);
     }
 
     // Tab 3: System
@@ -3560,13 +3579,20 @@ static void updateGamepad(LinuxApp& app,double now,float dt,bool supportsGamepad
     if (app.gamepadID != device.id) {
         dismissGamepadPrompt(app);
         app.gamepadID = device.id;
+        app.gamepadActivitySerial = device.activity;
         app.gamepadDeferred = false;
         app.physics.gamepad = {};
+        if (!device.id.empty()) app.physics.lastGamepadActivity = now;
+    } else if (device.activity > app.gamepadActivitySerial) {
+        app.gamepadActivitySerial = device.activity;
+        app.physics.lastGamepadActivity = now;
     }
     const int layout = device.id.empty() ? 0 : app.settings.gamepad.choice(device);
     if (!supportsGamepad || device.id.empty() || layout) dismissGamepadPrompt(app);
     else if (!app.gamepadDeferred) showGamepadPrompt(app,device.recommendation);
-    app.physics.gamepad.update(device.input,supportsGamepad ? layout : 0,std::clamp(dt,0.0f,0.15f));
+    const int activeLayout = supportsGamepad ? layout : 0;
+    app.physics.combineControllerKeyboard = app.settings.combineControllerKeyboard && activeLayout != 0;
+    app.physics.gamepad.update(device.input,activeLayout,std::clamp(dt,0.0f,0.15f));
 }
 
 static gboolean onFrameTick(gpointer) {

@@ -110,7 +110,7 @@ private struct RenderedPose {
         let asleep = physics.sleepiness >= 0.95
         let usesDouniDesk = (skin.renderStyle == .douni || skin.renderStyle == .beagle)
         let keyboardVisible = usesDouniDesk ? (loaf < 0.99 && scruff < 0.99) : (scruff * 2.6 < 0.99)
-        marqueeBucket = (settings.showsKeyboardMarquee && keyboardVisible && !physics.holdsGamepad)
+        marqueeBucket = (settings.showsKeyboardMarquee && keyboardVisible && (!physics.holdsGamepad || physics.combinesControllerKeyboard))
             ? CatRenderer.marqueeBucket(phase: physics.marqueePhase, asleep: asleep)
             : -1
 
@@ -1561,6 +1561,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private var flipSwitch: KuroSwitchControl?
     private var angerSwitch: KuroSwitchControl?
     private var alwaysHuntSwitch: KuroSwitchControl?
+    private var combineControllerSwitch: KuroSwitchControl?
     private var dragAnimSwitch: KuroSwitchControl?
     private var petInteractionSwitch: KuroSwitchControl?
     private var purrSoundSwitch: KuroSwitchControl?
@@ -1620,6 +1621,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     private func clearControlRefs() {
         skinPopup = nil; skinsDirLabel = nil; resetSkinsDirBtn = nil
         kbPopup = nil; eyePopup = nil; tabletPopup = nil; typingLimbPopup = nil
+        combineControllerSwitch = nil
         obsPopup = nil; langSeg = nil
         whiteOutlineSwitch = nil; flipSwitch = nil; angerSwitch = nil; dragAnimSwitch = nil
         petInteractionSwitch = nil; purrSoundSwitch = nil
@@ -1903,7 +1905,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 card.addSubview(makeBtn(tr("重置位置", "Reset", "Сбросить"), variant: .secondary, action: #selector(onTapResetPose), frame: NSRect(x: 386, y: r7 + 8, width: 78, height: 24)))
             }
         } else if activeTab == 1 {
-            addCard(rows: 14) { card, rh in
+            addCard(rows: 15) { card, rh in
                 card.addSubview(makeLabel(tr("拎起拖拽动画", "Scruff-Drag Lift Animation", "Анимация «за шкирку» при перетаскивании"), yPos: 3, width: 360))
                 let dragSw = makeSwitch(s.enableDragAnimation, action: #selector(onToggleDragAnim), yPos: 3)
                 card.addSubview(dragSw); dragAnimSwitch = dragSw
@@ -2005,7 +2007,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 card.addSubview(gamepad)
                 addRowDivider(card, yPos: gamepadRow + rh)
 
-                let petRow = gamepadRow + rh
+                let combineRow = gamepadRow + rh
+                card.addSubview(makeLabel(tr("组合手柄与键盘", "Combine Controller and Keyboard", "Совмещать геймпад и клавиатуру"), yPos: combineRow, width: 360))
+                let combineSw = makeSwitch(s.combineControllerKeyboard, action: #selector(onToggleCombineController), yPos: combineRow)
+                card.addSubview(combineSw); combineControllerSwitch = combineSw
+                addRowDivider(card, yPos: combineRow + rh)
+
+                let petRow = combineRow + rh
                 card.addSubview(makeLabel(tr("摸猫互动与咕噜特效", "Petting & Purr Sparkles", "Поглаживание и искры мурчания"), yPos: petRow, width: 360))
                 let petSw = makeSwitch(s.petInteraction, action: #selector(onTogglePetInteraction), yPos: petRow)
                 card.addSubview(petSw); petInteractionSwitch = petSw
@@ -2311,6 +2319,11 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
 
     @objc private func onGamepadModeSelected(_ sender: NSPopUpButton) {
         CatSettings.shared.gamepadMode = sender.indexOfSelectedItem
+        onSettingsChanged?()
+    }
+
+    @objc private func onToggleCombineController() {
+        CatSettings.shared.combineControllerKeyboard = (combineControllerSwitch?.isOn == true)
         onSettingsChanged?()
     }
 

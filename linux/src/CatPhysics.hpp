@@ -45,6 +45,7 @@ struct CatSettings {
     bool showKeyLegends = true;
     bool footEasterEgg = true;
     bool tailEasterEgg = true;
+    bool combineControllerKeyboard = false;
     bool keyboardMarquee = true;
     bool levelKeyboard = true;
     int obsCaptureMode = 0; // 0 = off, 1 = OBS transparent window capture, 2 = OBS green screen (#00FF00)
@@ -118,6 +119,7 @@ struct CatSettings {
                 else if (k == "showKeyLegends") showKeyLegends = (std::stoi(v) != 0);
                 else if (k == "footEasterEgg") footEasterEgg = (std::stoi(v) != 0);
                 else if (k == "tailEasterEgg") tailEasterEgg = (std::stoi(v) != 0);
+                else if (k == "combineControllerKeyboard") combineControllerKeyboard = (std::stoi(v) != 0);
                 else if (k == "keyboardMarquee") keyboardMarquee = (std::stoi(v) != 0);
                 else if (k == "levelKeyboard") levelKeyboard = (std::stoi(v) != 0);
                 else if (k == "obsCaptureMode") obsCaptureMode = std::clamp(std::stoi(v), 0, 2);
@@ -183,6 +185,7 @@ struct CatSettings {
           << "showKeyLegends=" << (showKeyLegends ? 1 : 0) << "\n"
           << "footEasterEgg=" << (footEasterEgg ? 1 : 0) << "\n"
           << "tailEasterEgg=" << (tailEasterEgg ? 1 : 0) << "\n"
+          << "combineControllerKeyboard=" << (combineControllerKeyboard ? 1 : 0) << "\n"
           << "keyboardMarquee=" << (keyboardMarquee ? 1 : 0) << "\n"
           << "levelKeyboard=" << (levelKeyboard ? 1 : 0) << "\n"
           << "obsCaptureMode=" << obsCaptureMode << "\n"
@@ -422,12 +425,15 @@ public:
     bool isMusicPlaying = false;
     kuropad::Pose gamepad;
     double lastGamepadActivity = 0;
-    bool hadGamepad = false;
+    kuropad::CombinedInput combinedInput;
+    bool combineControllerKeyboard = false;
     bool gamepadConnected() const { return gamepad.layout > 0; }
     bool holdsGamepad() const {
         return gamepadConnected() && scruffDrag.value <= 0.005f &&
                lieIntensity.value <= 0.22f && sleepiness < 0.45f && dizzyIntensity.value <= 0.10f;
     }
+    bool combinesControllerKeyboard() const { return combineControllerKeyboard && holdsGamepad(); }
+    bool usesGamepadPaws() const { return holdsGamepad() && (!combineControllerKeyboard || combinedInput.gamepadOwnsPaws); }
     float musicIntensity = 0.0f;
     float musicPhase = 0.0f;
     float yawnAmount = 0.0f;
@@ -744,10 +750,8 @@ public:
             }
         }
 
-        if (gamepadConnected() && (!hadGamepad || gamepad.keys || std::abs(gamepad.x)+std::abs(gamepad.y) > 0.04f)) {
-            lastGamepadActivity = now;
-        }
-        hadGamepad = gamepadConnected();
+        combinedInput.update(combinesControllerKeyboard(),
+            std::max(engine.lastKeyActivityTime,engine.lastMouseMoveTime),lastGamepadActivity);
         double lastAny = std::max({engine.lastKeyActivityTime,engine.lastMouseMoveTime,lastPetTime_,lastGamepadActivity});
         double idleSec = !settings.alwaysHunt && lastAny > 0.0 ? (now - lastAny) : 0.0;
         if (activeKeys.empty() && idleSec > 42.0 && !isYawning_ && !hasYawnedThisIdle_) {
@@ -961,7 +965,7 @@ public:
             rightKey = sorted.back();
         }
 
-        if (settings.footEasterEgg) {
+        if (settings.footEasterEgg && !combinesControllerKeyboard()) {
             if (orderedKeys.size() >= 3) {
                 for (PhysicalKey k : orderedKeys) {
                     if (k != leftKey && k != rightKey) { footKey = k; break; }
@@ -1193,8 +1197,9 @@ public:
         }
 
         // Count held physical keys, never key-repeat events or mouse buttons.
-        bool tailOnlyTrigger = !settings.footEasterEgg && (orderedKeys.size() >= 3 || (mouseActivelyUsed && leftKey == PhysicalKey::None && orderedKeys.size() >= 2 && rightKey != PhysicalKey::None));
-        bool tailActiveNow = settings.tailEasterEgg && (activeKeys.size() >= 4 || tailOnlyTrigger);
+        const bool twoFrontPawsOnly = combinesControllerKeyboard();
+        bool tailOnlyTrigger = !settings.footEasterEgg && !twoFrontPawsOnly && (orderedKeys.size() >= 3 || (mouseActivelyUsed && leftKey == PhysicalKey::None && orderedKeys.size() >= 2 && rightKey != PhysicalKey::None));
+        bool tailActiveNow = settings.tailEasterEgg && !twoFrontPawsOnly && (activeKeys.size() >= 4 || tailOnlyTrigger);
         tailTyping.target = tailActiveNow ? 1.0f : 0.0f;
         tailTyping.step(dt, 180.0f, 24.0f);
         // Marquee chase across the keyboard deck: a steady sweep that speeds up while
@@ -1312,7 +1317,7 @@ public:
         float musicNod = std::fabs(std::sin(musicPhase)) * 0.14f * musicRhythm;
         float musicSway = std::sin(musicPhase * 0.5f) * 0.068f * musicRhythm;
 
-        if (holdsGamepad()) {
+        if (usesGamepadPaws()) {
             lookX = gamepad.x*0.34f;
             lookY = 0.23f+gamepad.y*0.21f;
             headYaw.target = lookX;

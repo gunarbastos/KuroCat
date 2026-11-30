@@ -258,8 +258,9 @@ enum CatRenderer {
 
         if skin.supportsGamepad && physics.holdsGamepad {
             let y = p.y - physics.gamepad.centerY(physics.time)
-            return abs(p.x - cx) <= KuroRig.gamepadHitHalfWidth &&
-                y >= KuroRig.gamepadHitTop && y <= KuroRig.gamepadHitBottom ? .body : .none
+            if abs(p.x - cx) <= KuroRig.gamepadHitHalfWidth &&
+                y >= KuroRig.gamepadHitTop && y <= KuroRig.gamepadHitBottom { return .body }
+            if !physics.combinesControllerKeyboard { return .none }
         }
 
         // Mini keyboard & mouse area (allows dragging by grabbing keyboard too)
@@ -459,7 +460,7 @@ enum CatRenderer {
             return
         }
 
-        if !(skin.supportsGamepad && physics.holdsGamepad) {
+        if !(skin.supportsGamepad && physics.holdsGamepad) || physics.combinesControllerKeyboard {
             if physics.isTabletActive {
                 drawTablet(in: ctx, physics: physics, theme: settings.keyboardTheme, eyeTheme: settings.eyeTheme)
                 if !physics.leftPawOnMouse || scruff > 0.25 || dizzy > 0.35 || lie > 0.45 {
@@ -841,6 +842,7 @@ enum CatRenderer {
             ? (standardBuild.headLift - build(skin).headLift) * lieS : 0
         let localHeadCenter = CGPoint(x: baseHead.x - lieS * 4.0, y: baseHead.y + lieS * 60.0 + sharedSleepHead)
         let holdingGamepad = skin.supportsGamepad && physics.holdsGamepad
+        let combinedInput = holdingGamepad && physics.combinesControllerKeyboard
         let tailInFront = !holdingGamepad && (physics.tailTyping.value > 0.05 || lieS >= 0.45)
 
         ctx.saveGState()
@@ -920,6 +922,9 @@ enum CatRenderer {
             drawFrontPaws(in: ctx, seatX: seatX, seatY: seatY, breath: breath, physics: physics, skin: skin)
             drawGamepad(in: ctx, seatX: seatX, physics: physics, outline: showWhiteOutline)
             drawGamepadTail(in: ctx, seatX: seatX, seatY: seatY, physics: physics, skin: skin, front: true)
+            if combinedInput && !physics.usesGamepadPaws && physics.isTabletActive && physics.leftPawOnMouse && scruff <= 0.25 && dizzy <= 0.35 && lie <= 0.45 {
+                drawHeldStylus(in: ctx, physics: physics, theme: keyboardTheme, eyeTheme: eyeTheme)
+            }
             if !skin.decorations.isEmpty {
                 let tip = physics.gamepad.map(KuroRig.gamepadTailTipX,KuroRig.gamepadTailTipY,time:physics.time,seatX:seatX)
                 drawDecorations(in: ctx, seatX: seatX, seatY: seatY, head: localHeadCenter,
@@ -999,7 +1004,7 @@ enum CatRenderer {
 
         // 8. Floating Mechanical Keycap Badges (keyboard + mouse clicks)
         if holdingGamepad { drawGamepadBadges(in: ctx, seatX: seatX, physics: physics, flipped: flipped) }
-        if !holdingGamepad && !physics.floatingKeycaps.isEmpty && !seatedOnlyPass {
+        if (!holdingGamepad || combinedInput) && !physics.floatingKeycaps.isEmpty && !seatedOnlyPass {
             drawFloatingKeycaps(in: ctx, physics: physics, flipped: flipped)
         }
 
@@ -5040,7 +5045,7 @@ enum CatRenderer {
     ) {
         // tabletNib is already spring-smoothed: use the same geometric contact for pen and paw,
         // avoiding a second spring lag that would let the barrel slip out of the fingers.
-        let gamepad = skin.supportsGamepad && physics.holdsGamepad
+        let gamepad = skin.supportsGamepad && physics.usesGamepadPaws
         let holdingPen = !gamepad && physics.isTabletActive && physics.leftPawOnMouse
             && physics.dizzyIntensity.value <= 0.35 && physics.lieIntensity.value <= 0.45
         let lPos = gamepad ? physics.gamepad.paw(onLeft:true,time:physics.time,seatX:seatX,seatY:seatY)

@@ -274,8 +274,9 @@ public:
 
         if (skin.supportsGamepad() && physics.holdsGamepad()) {
             float y = p.y - physics.gamepad.boardY(physics.time);
-            return std::fabs(p.x - cx) <= kurorig::GamepadHitHalfWidth &&
-                y >= kurorig::GamepadHitTop && y <= kurorig::GamepadHitBottom ? CatHitZone::Body : CatHitZone::None;
+            if (std::fabs(p.x - cx) <= kurorig::GamepadHitHalfWidth &&
+                y >= kurorig::GamepadHitTop && y <= kurorig::GamepadHitBottom) return CatHitZone::Body;
+            if (!physics.combinesControllerKeyboard()) return CatHitZone::None;
         }
         if (p.x >= 58.0f && p.x <= 294.0f && p.y >= 232.0f && p.y <= 296.0f) return CatHitZone::Body;
         return CatHitZone::None;
@@ -410,7 +411,8 @@ public:
         };
 
         const bool holdingGamepad = skin.supportsGamepad() && physics.holdsGamepad();
-        if (!holdingGamepad) {
+        const bool combinedInput = holdingGamepad && physics.combinesControllerKeyboard();
+        if (!holdingGamepad || combinedInput) {
             if (physics.isTabletActive) {
                 drawTablet(cr, physics, settings.keyboardTheme, settings.eyeTheme);
                 if (!physics.leftPawOnMouse || scruff > 0.25f || dizzy > 0.35f || lie > 0.45f) {
@@ -473,6 +475,10 @@ public:
             drawFrontPaws(cr, seatX, seatY, breath, physics, skin);
             drawGamepad(cr, seatX, physics, whiteOutlineEnabled());
             drawGamepadTail(cr, seatX, seatY, physics, skin, true);
+            if (combinedInput && !physics.usesGamepadPaws() && physics.isTabletActive && physics.leftPawOnMouse &&
+                scruff <= 0.25f && dizzy <= 0.35f && lie <= 0.45f) {
+                drawHeldStylus(cr, physics, settings.keyboardTheme, settings.eyeTheme);
+            }
             if (!skin.decorations.empty()) {
                 const kuropad::Board board(physics.gamepad,physics.time,seatX);
                 const auto tip = board.map(kurorig::GamepadTailTipX,kurorig::GamepadTailTipY);
@@ -548,7 +554,7 @@ public:
         }
 
         if (holdingGamepad && settings.showKeyBadges) drawGamepadBadges(cr, seatX, physics, settings.flipHorizontal);
-        if (!holdingGamepad && !physics.floatingKeycaps.empty() && !seatedOnlyPass()) {
+        if ((!holdingGamepad || combinedInput) && !physics.floatingKeycaps.empty() && !seatedOnlyPass()) {
             drawFloatingKeycaps(cr, physics, settings.flipHorizontal);
         }
         drawSparkles(cr, physics, settings.eyeTheme, settings.flipHorizontal);
@@ -3901,7 +3907,7 @@ private:
     static void drawFrontPaws(cairo_t* cr, float seatX, float seatY, float breath, const CatPhysics& physics, const SkinSpec& skin, bool outlineOnly = false) {
         Pt lPos = physics.leftPaw.point();
         Pt rPos = physics.rightPaw.point();
-        const bool gamepad = skin.supportsGamepad() && physics.holdsGamepad();
+        const bool gamepad = skin.supportsGamepad() && physics.usesGamepadPaws();
         if (gamepad) {
             const kuropad::Board board(physics.gamepad,physics.time,seatX);
             const auto left = kuropad::paw(board,physics.gamepad,true,physics.gamepad.leftLift,seatX,seatY);

@@ -34,6 +34,33 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    private struct GamepadActivity {
+        var reference = GamepadInput()
+        var keys: UInt32 = 0
+        var order: UInt64 = 0
+
+        mutating func record(_ input: GamepadInput, clock: inout UInt64) -> Bool {
+            let pressed = input.keys & ~keys != 0
+            keys = input.keys
+            func stick(_ value: CGFloat) -> CGFloat {
+                (value < 0 ? -1 : 1) * min(1,max(0,(abs(value)-0.16)/0.84))
+            }
+            let x = stick(input.x), y = stick(input.y)
+            let moved = (x != 0 || y != 0) && hypot(x-reference.x,y-reference.y) > 0.09
+            let triggered = (input.lt >= 0.20 && abs(input.lt-reference.lt) > 0.10) ||
+                            (input.rt >= 0.20 && abs(input.rt-reference.rt) > 0.10)
+            if pressed || moved || triggered {
+                clock += 1
+                order = clock
+                reference = GamepadInput(keys: 0,x: x,y: y,lt: input.lt,rt: input.rt)
+            }
+            if x == 0 && y == 0 { reference.x = 0; reference.y = 0 }
+            if input.lt < 0.12 { reference.lt = 0 }
+            if input.rt < 0.12 { reference.rt = 0 }
+            return pressed || moved || triggered
+        }
+    }
+
     private var statusItem: NSStatusItem!
     private var overlayWindow: OverlayWindow!
     private var outsideClickMonitors: [Any] = []
@@ -43,6 +70,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var lastFrameTime: CFTimeInterval = CACurrentMediaTime()
     private var lastMusicCheckTime: CFTimeInterval = 0
     private weak var activeGamepad: GCController?
+    private var gamepadActivities: [ObjectIdentifier: GamepadActivity] = [:]
+    private var gamepadActivityClock: UInt64 = 0
+    private var gamepadActivitySerial: UInt64 = 0
     private var gamepadPrompt: NSPanel?
     private var gamepadPicker: NSPopUpButton?
     private var gamepadPromptID: String?
@@ -482,7 +512,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let physics = view.physics
         let skin = CatSettings.shared.activeSkin
         let wasHoldingGamepad = physics.holdsGamepad
-        updateGamepad(physics: physics, dt: dt, supportsGamepad: skin.supportsGamepad)
+        updateGamepad(physics: physics, now: now, dt: dt, supportsGamepad: skin.supportsGamepad)
         let input = InputEngine.shared
         let windowFrame = overlayWindow.frame
         let physicsFrame = overlayWindow.physicsFrameInScreen
@@ -778,6 +808,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }.joined(separator: "|")
     }
 
+    private func gamepadBlocked(_ pad: GCController) -> Bool {
+        let id = gamepadID(pad)
+        return ["velocityone rudder","velocityone_rudder"].contains { id.contains($0) }
+    }
+
     private func gamepadInput(_ pad: GCController) -> GamepadInput {
         var input = GamepadInput()
         func read(_ buttons: [GCControllerButtonInput?], startingAt start: Int = 0) {
@@ -810,18 +845,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return input
     }
 
-    private func updateGamepad(physics: CatPhysics, dt: CGFloat, supportsGamepad: Bool) {
+    private func updateGamepad(physics: CatPhysics, now: CFTimeInterval, dt: CGFloat, supportsGamepad: Bool) {
         let settings = CatSettings.shared
         let controllers = settings.gamepadMode == 4 ? [] : GCController.controllers().filter {
-            $0.extendedGamepad != nil || $0.microGamepad != nil
+            ($0.extendedGamepad != nil || $0.microGamepad != nil) && !gamepadBlocked($0)
         }
-        let pad = activeGamepad.flatMap { candidate in controllers.first { $0 === candidate } } ?? controllers.first
+        let online = Set(controllers.map { ObjectIdentifier($0) })
+        gamepadActivities = gamepadActivities.filter { online.contains($0.key) }
+        var inputs: [ObjectIdentifier: GamepadInput] = [:]
+        for candidate in controllers {
+            let key = ObjectIdentifier(candidate)
+            let input = gamepadInput(candidate)
+            inputs[key] = input
+            var activity = gamepadActivities[key] ?? GamepadActivity()
+            _ = activity.record(input,clock: &gamepadActivityClock)
+            gamepadActivities[key] = activity
+        }
+        var pad = activeGamepad.flatMap { candidate in controllers.first { $0 === candidate } } ?? controllers.first
+        var latest = pad.flatMap { gamepadActivities[ObjectIdentifier($0)]?.order } ?? 0
+        for candidate in controllers {
+            let order = gamepadActivities[ObjectIdentifier(candidate)]?.order ?? 0
+            if pad == nil || order > latest { pad = candidate; latest = order }
+        }
         if activeGamepad !== pad {
             activeGamepad = pad
+            gamepadActivitySerial = latest
             physics.gamepad = GamepadPose()
+            if pad != nil { physics.lastGamepadActivity = now }
+        } else if latest > gamepadActivitySerial {
+            gamepadActivitySerial = latest
+            physics.lastGamepadActivity = now
         }
         guard let pad else {
             dismissGamepadPrompt()
+            physics.combineControllerKeyboard = false
             physics.gamepad.update(GamepadInput(), layout: 0, dt: dt)
             return
         }
@@ -836,7 +893,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let nintendo = ["nintendo","switch","joy-con"].contains { id.contains($0) }
             showGamepadPrompt(id: id, recommendation: sony ? 2 : nintendo ? 3 : 1)
         }
-        physics.gamepad.update(gamepadInput(pad), layout: supportsGamepad ? layout : 0, dt: dt)
+        let activeLayout = supportsGamepad ? layout : 0
+        physics.combineControllerKeyboard = settings.combineControllerKeyboard && activeLayout != 0
+        physics.gamepad.update(inputs[ObjectIdentifier(pad)] ?? gamepadInput(pad), layout: activeLayout, dt: dt)
     }
 
     private func showGamepadPrompt(id: String, recommendation: Int) {

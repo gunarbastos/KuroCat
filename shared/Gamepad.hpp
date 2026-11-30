@@ -34,11 +34,63 @@ struct Input {
     std::uint32_t keys = 0;
     float x = 0, y = 0, lt = 0, rt = 0;
 };
+inline float stick(float value);
+struct Activity {
+    Input reference;
+    std::uint32_t keys = 0;
+    std::uint64_t order = 0;
+
+    bool record(const Input& input, std::uint64_t& clock) {
+        const bool pressed = (input.keys & ~keys) != 0;
+        keys = input.keys;
+        const float x = stick(input.x), y = stick(input.y);
+        const bool moved = (x != 0 || y != 0) && std::hypot(x-reference.x,y-reference.y) > 0.09f;
+        const bool triggered = (input.lt >= 0.20f && std::abs(input.lt-reference.lt) > 0.10f) ||
+                               (input.rt >= 0.20f && std::abs(input.rt-reference.rt) > 0.10f);
+        if (pressed || moved || triggered) {
+            order = ++clock;
+            reference = {0,x,y,input.lt,input.rt};
+        }
+        if (x == 0 && y == 0) reference.x = reference.y = 0;
+        if (input.lt < 0.12f) reference.lt = 0;
+        if (input.rt < 0.12f) reference.rt = 0;
+        return pressed || moved || triggered;
+    }
+};
+struct CombinedInput {
+    double latestActivity = 0;
+    bool gamepadOwnsPaws = true;
+
+    void update(bool combined, double keyboardMouseActivity, double gamepadActivity) {
+        if (!combined) {
+            gamepadOwnsPaws = true;
+            latestActivity = std::max(latestActivity,gamepadActivity);
+            return;
+        }
+        if (keyboardMouseActivity > latestActivity) {
+            gamepadOwnsPaws = false;
+            latestActivity = keyboardMouseActivity;
+        }
+        if (gamepadActivity > latestActivity) {
+            gamepadOwnsPaws = true;
+            latestActivity = gamepadActivity;
+        }
+    }
+};
 struct Device {
     std::string id;
     int recommendation = 1;
     Input input;
+    std::uint64_t activity = 0;
 };
+struct BlockedController { unsigned vendor, product; };
+constexpr BlockedController BlockedControllers[] = {
+    {0x10f5, 0x7012}, // Turtle Beach VelocityOne Rudder
+};
+inline bool blocked(unsigned vendor, unsigned product) {
+    return std::any_of(std::begin(BlockedControllers),std::end(BlockedControllers),
+        [&](const auto& entry) { return entry.vendor == vendor && entry.product == product; });
+}
 struct Preferences {
     int mode = 0; // Ask, Xbox, PlayStation, Switch Pro, off.
     int fallback = 0;

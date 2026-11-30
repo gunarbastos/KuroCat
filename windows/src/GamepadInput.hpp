@@ -9,32 +9,8 @@
 #include <vector>
 
 class WindowsGamepadInput {
-    struct Activity {
-        kuropad::Input reference;
-        std::uint32_t keys = 0;
-        std::uint64_t order = 0;
-
-        void record(const kuropad::Input& input, std::uint64_t& clock) {
-            const bool pressed = (input.keys & ~keys) != 0;
-            keys = input.keys;
-            // Ignore centered stick drift and small trigger noise. Compare with the
-            // last meaningful position so gradual motion is still detected.
-            const float x = kuropad::stick(input.x), y = kuropad::stick(input.y);
-            const bool moved = (x != 0 || y != 0) && std::hypot(x-reference.x,y-reference.y) > 0.09f;
-            const bool triggered = (input.lt >= 0.20f && std::abs(input.lt-reference.lt) > 0.10f) ||
-                                   (input.rt >= 0.20f && std::abs(input.rt-reference.rt) > 0.10f);
-            if (pressed || moved || triggered) {
-                order = ++clock;
-                reference = {0,x,y,input.lt,input.rt};
-            }
-            if (x == 0 && y == 0) reference.x = reference.y = 0;
-            if (input.lt < 0.12f) reference.lt = 0;
-            if (input.rt < 0.12f) reference.rt = 0;
-        }
-    };
-
     struct HidDevice {
-        Activity activity;
+        kuropad::Activity activity;
         kuropad::Device device;
         unsigned vendor = 0;
         std::vector<BYTE> preparsed;
@@ -55,7 +31,7 @@ class WindowsGamepadInput {
     std::unordered_map<HANDLE,HidDevice> hid;
     HANDLE activeHid = nullptr;
     DWORD activeSlot = XUSER_MAX_COUNT;
-    std::array<Activity,XUSER_MAX_COUNT> slotActivity{};
+    std::array<kuropad::Activity,XUSER_MAX_COUNT> slotActivity{};
     std::uint64_t activityClock = 0;
     double nextScan = 0;
     std::vector<kuropad::Device> xinputHints;
@@ -87,6 +63,7 @@ class WindowsGamepadInput {
         UINT len = sizeof(info);
         if (GetRawInputDeviceInfoW(handle,RIDI_DEVICEINFO,&info,&len) == UINT(-1) || info.dwType != RIM_TYPEHID ||
             info.hid.usUsagePage != 1 || (info.hid.usUsage != 4 && info.hid.usUsage != 5)) return false;
+        if (kuropad::blocked(info.hid.dwVendorId,info.hid.dwProductId)) return false;
         len = 0;
         if (GetRawInputDeviceInfoW(handle,RIDI_DEVICENAME,nullptr,&len) == UINT(-1) || !len) return false;
         std::wstring path(len,L'\0');
@@ -259,6 +236,7 @@ public:
             auto& device = hid.at(header.hDevice);
             report(device,data,raw.dwSizeHid);
             device.activity.record(device.device.input,activityClock);
+            device.device.activity = device.activity.order;
         }
     }
 
@@ -314,8 +292,9 @@ public:
         if (onlineSlots == 1 && xinputHints.size() == 1) {
             auto device = xinputHints.front();
             device.input = inputs[slot];
+            device.activity = slotActivity[slot].order;
             return device;
         }
-        return {"xinput-"+std::to_string(slot),1,inputs[slot]};
+        return {"xinput-"+std::to_string(slot),1,inputs[slot],slotActivity[slot].order};
     }
 };

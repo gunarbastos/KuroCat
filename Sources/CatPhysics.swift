@@ -153,6 +153,9 @@ final class CatSettings {
     var tailEasterEgg: Bool {
         didSet { UserDefaults.standard.set(tailEasterEgg, forKey: "KuroCat.TailEasterEgg") }
     }
+    var combineControllerKeyboard: Bool {
+        didSet { UserDefaults.standard.set(combineControllerKeyboard, forKey: "KuroCat.CombineControllerKeyboard") }
+    }
     var keyboardMarquee: Bool {
         didSet { UserDefaults.standard.set(keyboardMarquee, forKey: "KuroCat.KeyboardMarquee") }
     }
@@ -316,6 +319,7 @@ final class CatSettings {
         showKeyLegends = d.object(forKey: "KuroCat.ShowKeyLegends") as? Bool ?? true
         footEasterEgg = d.object(forKey: "KuroCat.FootEasterEgg") as? Bool ?? true
         tailEasterEgg = d.object(forKey: "KuroCat.TailEasterEgg") as? Bool ?? true
+        combineControllerKeyboard = d.object(forKey: "KuroCat.CombineControllerKeyboard") as? Bool ?? false
         keyboardMarquee = d.object(forKey: "KuroCat.KeyboardMarquee") as? Bool ?? true
         marqueeMode = KeyboardMarqueeMode(rawValue: d.object(forKey: "KuroCat.MarqueeMode") as? Int ?? 3) ?? .all
         levelKeyboard = d.object(forKey: "KuroCat.LevelKeyboard") as? Bool ?? true
@@ -704,12 +708,16 @@ final class CatPhysics {
     private(set) var sleepiness: CGFloat = 0 // 0 = awake, 1 = napping
     var isMusicPlaying: Bool = false
     var gamepad = GamepadPose()
-    private var lastGamepadActivity: CFTimeInterval = 0
-    private var hadGamepad = false
+    var lastGamepadActivity: CFTimeInterval = 0
+    private var lastCombinedInputActivity: CFTimeInterval = 0
+    var combineControllerKeyboard = false
+    private(set) var gamepadOwnsPaws = true
     var gamepadConnected: Bool { gamepad.layout != 0 }
     var holdsGamepad: Bool {
         gamepadConnected && scruffDrag.value <= 0.005 && lieIntensity.value <= 0.22 && sleepiness < 0.45 && dizzyIntensity.value <= 0.10
     }
+    var combinesControllerKeyboard: Bool { combineControllerKeyboard && holdsGamepad }
+    var usesGamepadPaws: Bool { holdsGamepad && (!combineControllerKeyboard || gamepadOwnsPaws) }
     private(set) var musicIntensity: CGFloat = 0 // 0 = no headphones, 1 = wearing headphones & vibing
     private(set) var musicPhase: CGFloat = 0     // continuous beat phase (~112 BPM)
     private(set) var yawnAmount: CGFloat = 0 // 0 = closed, 1 = peak wide yawn before sleep
@@ -1113,10 +1121,20 @@ final class CatPhysics {
         }
 
         // 2. Sleepy idle detection (+ cute yawn right before drifting off to sleep!)
-        if gamepadConnected && (!hadGamepad || gamepad.keys != 0 || abs(gamepad.x)+abs(gamepad.y) > 0.04) {
-            lastGamepadActivity = now
+        if combinesControllerKeyboard {
+            let keyboardMouseActivity = max(curLastKeyTime,curLastMouseMove)
+            if keyboardMouseActivity > lastCombinedInputActivity {
+                gamepadOwnsPaws = false
+                lastCombinedInputActivity = keyboardMouseActivity
+            }
+            if lastGamepadActivity > lastCombinedInputActivity {
+                gamepadOwnsPaws = true
+                lastCombinedInputActivity = lastGamepadActivity
+            }
+        } else {
+            gamepadOwnsPaws = true
+            lastCombinedInputActivity = max(lastCombinedInputActivity,lastGamepadActivity)
         }
-        hadGamepad = gamepadConnected
         let lastAnyActivity = max(max(curLastKeyTime, curLastMouseMove), max(lastPetTime,lastGamepadActivity))
         let alwaysHunt = CatSettings.shared.alwaysHunt
         let idleSeconds = !alwaysHunt && lastAnyActivity > 0 ? (now - lastAnyActivity) : 0
@@ -1342,7 +1360,7 @@ final class CatPhysics {
         }
 
         // 3+ simultaneous keys (or 2+ keys while other hand is busy on the mouse!) -> HIND FOOT EASTER EGG!!
-        if CatSettings.shared.footEasterEgg {
+        if CatSettings.shared.footEasterEgg && !combinesControllerKeyboard {
             if orderedKeys.count >= 3 {
                 footKey = orderedKeys.first { $0 != leftKey && $0 != rightKey }
             } else if mouseActivelyUsed && leftKey == nil && rightCandidates.count >= 2 {
@@ -1561,8 +1579,9 @@ final class CatPhysics {
         // Held physical keys determine the mode; repeats and mouse buttons do not count.
         // When both foot & tail are enabled: 3rd key -> hind foot, 4th key -> tail.
         // When tail-only mode is selected (!footEasterEgg && tailEasterEgg): 3+ keys (or 2+ keys while mouse is active) -> tail!
-        let tailOnlyTrigger = !CatSettings.shared.footEasterEgg && (orderedKeys.count >= 3 || (mouseActivelyUsed && leftKey == nil && rightCandidates.count >= 2))
-        let tailActiveNow = CatSettings.shared.tailEasterEgg && (activeKeys.count >= 4 || tailOnlyTrigger)
+        let twoFrontPawsOnly = combinesControllerKeyboard
+        let tailOnlyTrigger = !CatSettings.shared.footEasterEgg && !twoFrontPawsOnly && (orderedKeys.count >= 3 || (mouseActivelyUsed && leftKey == nil && rightCandidates.count >= 2))
+        let tailActiveNow = CatSettings.shared.tailEasterEgg && !twoFrontPawsOnly && (activeKeys.count >= 4 || tailOnlyTrigger)
         tailTyping.target = tailActiveNow ? 1 : 0
         tailTyping.step(dt: dt, stiffness: 180, damping: 24)
         // Marquee chase across the keyboard deck: steady sweep, faster while many keys are held.
@@ -1701,7 +1720,7 @@ final class CatPhysics {
         let musicNod = abs(sin(musicPhase)) * 0.14 * musicRhythm
         let musicSway = sin(musicPhase * 0.5) * 0.068 * musicRhythm
 
-        if holdsGamepad {
+        if usesGamepadPaws {
             lookTargetX = gamepad.x * 0.34
             lookTargetY = 0.23 + gamepad.y * 0.21
             headYaw.target = lookTargetX

@@ -260,6 +260,7 @@ struct AppState {
     WindowsGamepadInput gamepadInput;
     HWND gamepadPrompt = nullptr;
     std::string gamepadID;
+    std::uint64_t gamepadActivitySerial = 0;
     bool gamepadDeferred = false;
     SkinLibrary skins;
     KeyboardSkinLibrary kbLibrary;
@@ -2445,6 +2446,7 @@ enum CtrlId : int {
     ID_CHK_ALWAYS_HUNT,
     ID_CHK_BADGES,
     ID_GAMEPAD_COMBO,
+    ID_CHK_COMBINE_CONTROLLER,
     ID_CHK_MOUSE_BADGES,
     ID_CHK_LEGENDS,
     ID_CHK_MARQUEE,
@@ -2621,6 +2623,7 @@ void rebuildCombosAndSync(AppState& app) {
     setChk(ID_CHK_PET, app.settings.petInteraction);
     setChk(ID_CHK_PURR_SOUND, app.settings.purrSound);
     setChk(ID_CHK_ALWAYS_HUNT, app.settings.alwaysHunt);
+    setChk(ID_CHK_COMBINE_CONTROLLER, app.settings.combineControllerKeyboard);
     setChk(ID_CHK_BADGES, app.settings.showKeyBadges);
     SendDlgItemMessageW(hwnd,ID_GAMEPAD_COMBO,CB_SETCURSEL,app.settings.gamepad.mode,0);
     setChk(ID_CHK_MOUSE_BADGES, app.settings.showMouseBadges);
@@ -3146,6 +3149,11 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         app->settings.saveToRegistry();
                         app->forceRedraw = true;
                         break;
+                    case ID_CHK_COMBINE_CONTROLLER:
+                        app->settings.combineControllerKeyboard = isChk(id);
+                        app->settings.saveToRegistry();
+                        app->forceRedraw = true;
+                        break;
                     case ID_CHK_BADGES:
                         app->settings.showKeyBadges = isChk(id);
                         app->settings.saveToRegistry();
@@ -3436,6 +3444,9 @@ void showSettingsWindow(AppState& app) {
         addTabCtrl(1,L"STATIC",tr(L"手柄模式",L"Gamepad Layout",L"Геймпад"),SS_LEFT,xL,y+3,96,20,0);
         const auto padCb = addTabCtrl(1,L"COMBOBOX",L"",CBS_DROPDOWNLIST|WS_TABSTOP,140,y,344,160,ID_GAMEPAD_COMBO);
         fillGamepadSettings(padCb,lang);
+        y += dy;
+        addTabCtrl(1,L"BUTTON",tr(L"组合手柄与键盘",L"Combine Controller and Keyboard",L"Совмещать геймпад и клавиатуру"),
+                   BS_AUTOCHECKBOX | WS_TABSTOP,xL,y,448,22,ID_CHK_COMBINE_CONTROLLER);
     }
 
     // --- Tab 2: System ---
@@ -4494,13 +4505,20 @@ static void updateGamepad(AppState& app,double now,float dt,bool supportsGamepad
     if (app.gamepadID != device.id) {
         dismissGamepadPrompt(app);
         app.gamepadID = device.id;
+        app.gamepadActivitySerial = device.activity;
         app.gamepadDeferred = false;
         app.physics.gamepad = {};
+        if (!device.id.empty()) app.physics.lastGamepadActivity = now;
+    } else if (device.activity > app.gamepadActivitySerial) {
+        app.gamepadActivitySerial = device.activity;
+        app.physics.lastGamepadActivity = now;
     }
     const int layout = device.id.empty() ? 0 : app.settings.gamepad.choice(device);
     if (!supportsGamepad || device.id.empty() || layout) dismissGamepadPrompt(app);
     else if (!app.gamepadDeferred) showGamepadPrompt(app,device.recommendation);
-    app.physics.gamepad.update(device.input,supportsGamepad ? layout : 0,std::clamp(dt,0.0f,0.15f));
+    const int activeLayout = supportsGamepad ? layout : 0;
+    app.physics.combineControllerKeyboard = app.settings.combineControllerKeyboard && activeLayout != 0;
+    app.physics.gamepad.update(device.input,activeLayout,std::clamp(dt,0.0f,0.15f));
 }
 
 bool physicsLooksSane(const CatPhysics& p) {
