@@ -69,6 +69,12 @@ static inline std::string TS(const std::string& zh, const std::string& en, const
     }
 }
 
+struct VirtualDesktopChoice {
+    guint32 index = 0;
+    std::string id;
+    std::string name;
+};
+
 struct LinuxApp {
     GtkWidget* window = nullptr;
     GtkWidget* drawArea = nullptr;
@@ -131,10 +137,12 @@ struct LinuxApp {
     GtkWidget* setClickThroughChk = nullptr;
     GtkWidget* setAutostartChk = nullptr;
     GtkWidget* setHighFpsChk = nullptr;
+    GtkWidget* setDesktopCombo = nullptr;
     GtkWidget* setObsCombo = nullptr;
     GtkWidget* setObsHideChk = nullptr;
     GtkWidget* setLangCombo = nullptr;
     bool settingsUpdating = false;
+    std::vector<VirtualDesktopChoice> virtualDesktops;
 
     bool isVisible = true;
     bool hiddenByFullscreen = false;
@@ -473,6 +481,159 @@ static void updateInputShape(LinuxApp& app) {
     }
     gtk_widget_input_shape_combine_region(app.window, reg);
     cairo_region_destroy(reg);
+}
+
+static bool loadVirtualDesktops(LinuxApp& app) {
+    GError* error = nullptr;
+    GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+    if (!bus) {
+        if (error) g_error_free(error);
+        return false;
+    }
+    GVariant* result = g_dbus_connection_call_sync(
+        bus,
+        "org.kde.KWin",
+        "/VirtualDesktopManager",
+        "org.freedesktop.DBus.Properties",
+        "Get",
+        g_variant_new("(ss)", "org.kde.KWin.VirtualDesktopManager", "desktops"),
+        G_VARIANT_TYPE("(v)"),
+        G_DBUS_CALL_FLAGS_NONE,
+        1500,
+        nullptr,
+        &error);
+    g_object_unref(bus);
+    if (!result) {
+        if (error) g_error_free(error);
+        return false;
+    }
+
+    GVariant* boxed = nullptr;
+    g_variant_get(result, "(@v)", &boxed);
+    GVariant* desktops = boxed ? g_variant_get_variant(boxed) : nullptr;
+    std::vector<VirtualDesktopChoice> choices;
+    if (desktops && g_variant_is_of_type(desktops, G_VARIANT_TYPE("a(uss)"))) {
+        GVariantIter iter;
+        g_variant_iter_init(&iter, desktops);
+        guint32 index = 0;
+        const gchar* id = nullptr;
+        const gchar* name = nullptr;
+        while (g_variant_iter_loop(&iter, "(u&s&s)", &index, &id, &name)) {
+            if (id && id[0]) choices.push_back({index, id, (name && name[0]) ? name : id});
+        }
+    }
+    if (desktops) g_variant_unref(desktops);
+    if (boxed) g_variant_unref(boxed);
+    g_variant_unref(result);
+    if (choices.empty()) return false;
+    std::sort(choices.begin(), choices.end(), [](const auto& a, const auto& b) { return a.index < b.index; });
+    app.virtualDesktops = std::move(choices);
+    return true;
+}
+
+static bool applyKWinVirtualDesktop(const std::string& desktopId) {
+    const char* runtimeDir = g_get_user_runtime_dir();
+    if (!runtimeDir || !runtimeDir[0]) return false;
+    const std::string token = std::to_string((long long)getpid());
+    const std::string pluginName = "kurocat-desktop-" + token;
+    const std::string scriptPath = std::string(runtimeDir) + "/" + pluginName + ".js";
+    {
+        std::ofstream script(scriptPath, std::ios::trunc);
+        if (!script.is_open()) return false;
+        script
+            << "const targetPid = " << (long long)getpid() << ";\n"
+            << "const desktopId = \"" << desktopId << "\";\n"
+            << "const desktop = desktopId ? workspace.desktops.find((item) => item.id === desktopId) : null;\n"
+            << "workspace.windowList().forEach((window) => {\n"
+            << "  if (window.pid !== targetPid || window.resourceClass.toString().toLowerCase() !== \"kurocat\" || window.caption.toString() !== \"KuroCat\") return;\n"
+            << "  if (!desktopId) window.onAllDesktops = true;\n"
+            << "  else if (desktop) { window.onAllDesktops = false; window.desktops = [desktop]; }\n"
+            << "});\n";
+    }
+
+    GError* error = nullptr;
+    GDBusConnection* bus = g_bus_get_sync(G_BUS_TYPE_SESSION, nullptr, &error);
+    if (!bus) {
+        if (error) g_error_free(error);
+        unlink(scriptPath.c_str());
+        return false;
+    }
+    // A crashed previous invocation may have left the same one-shot plugin loaded.
+    GVariant* stale = g_dbus_connection_call_sync(
+        bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript",
+        g_variant_new("(s)", pluginName.c_str()), G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NONE, 1500, nullptr, nullptr);
+    if (stale) g_variant_unref(stale);
+
+    GVariant* loaded = g_dbus_connection_call_sync(
+        bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "loadScript",
+        g_variant_new("(ss)", scriptPath.c_str(), pluginName.c_str()), G_VARIANT_TYPE("(i)"),
+        G_DBUS_CALL_FLAGS_NONE, 1500, nullptr, &error);
+    bool applied = false;
+    if (loaded) {
+        gint scriptId = -1;
+        g_variant_get(loaded, "(i)", &scriptId);
+        g_variant_unref(loaded);
+        if (scriptId >= 0) {
+            const std::string objectPath = "/Scripting/Script" + std::to_string(scriptId);
+            GVariant* ran = g_dbus_connection_call_sync(
+                bus, "org.kde.KWin", objectPath.c_str(), "org.kde.kwin.Script", "run",
+                nullptr, G_VARIANT_TYPE("()"), G_DBUS_CALL_FLAGS_NONE, 1500, nullptr, &error);
+            if (ran) {
+                applied = true;
+                g_variant_unref(ran);
+            }
+        }
+    }
+    if (error) g_error_free(error);
+    GVariant* unloaded = g_dbus_connection_call_sync(
+        bus, "org.kde.KWin", "/Scripting", "org.kde.kwin.Scripting", "unloadScript",
+        g_variant_new("(s)", pluginName.c_str()), G_VARIANT_TYPE("(b)"),
+        G_DBUS_CALL_FLAGS_NONE, 1500, nullptr, nullptr);
+    if (unloaded) g_variant_unref(unloaded);
+    g_object_unref(bus);
+    unlink(scriptPath.c_str());
+    return applied;
+}
+
+static void applyVirtualDesktop(LinuxApp& app, bool persist = true) {
+    if (!app.window) return;
+    const bool haveKdeDesktops = loadVirtualDesktops(app);
+    const VirtualDesktopChoice* selected = nullptr;
+    if (!app.settings.virtualDesktopId.empty() && haveKdeDesktops) {
+        for (const auto& desktop : app.virtualDesktops) {
+            if (desktop.id == app.settings.virtualDesktopId) {
+                selected = &desktop;
+                break;
+            }
+        }
+        if (!selected) {
+            // The desktop was deleted. Keep the pet reachable instead of leaving it assigned
+            // to a stale UUID that can no longer be selected in Settings.
+            app.settings.virtualDesktopId.clear();
+            if (persist) app.settings.save();
+        }
+    }
+
+    if (!selected) {
+        gtk_window_stick(GTK_WINDOW(app.window));
+        if (GdkWindow* window = gtk_widget_get_window(app.window)) {
+            gdk_window_stick(window);
+            gdk_display_flush(gdk_window_get_display(window));
+        }
+        applyKWinVirtualDesktop("");
+        return;
+    }
+
+    gtk_window_unstick(GTK_WINDOW(app.window));
+    if (GdkWindow* window = gtk_widget_get_window(app.window)) {
+        gdk_window_unstick(window);
+        if (GDK_IS_X11_WINDOW(window)) {
+            gdk_x11_window_move_to_desktop(window, selected->index);
+        }
+        gdk_display_flush(gdk_window_get_display(window));
+    }
+    applyKWinVirtualDesktop(selected->id);
 }
 
 static void applyOBSMode(LinuxApp& app) {
@@ -1877,6 +2038,20 @@ static void refreshSettingsWindow(LinuxApp& app) {
         gtk_combo_box_set_active(GTK_COMBO_BOX(app.setTypingLimbCombo), limbIdx);
     }
     if (app.setTabletCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setTabletCombo), app.settings.tabletMode);
+    if (app.setDesktopCombo) {
+        loadVirtualDesktops(app);
+        gtk_combo_box_text_remove_all(GTK_COMBO_BOX_TEXT(app.setDesktopCombo));
+        gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(app.setDesktopCombo), "all",
+            tr("所有虚拟桌面", "All Virtual Desktops", "Все виртуальные рабочие столы"));
+        int active = 0;
+        for (size_t i = 0; i < app.virtualDesktops.size(); ++i) {
+            const auto& desktop = app.virtualDesktops[i];
+            gtk_combo_box_text_append(GTK_COMBO_BOX_TEXT(app.setDesktopCombo), desktop.id.c_str(), desktop.name.c_str());
+            if (desktop.id == app.settings.virtualDesktopId) active = (int)i + 1;
+        }
+        gtk_combo_box_set_active(GTK_COMBO_BOX(app.setDesktopCombo), active);
+        gtk_widget_set_sensitive(app.setDesktopCombo, app.virtualDesktops.empty() ? FALSE : TRUE);
+    }
     if (app.setObsCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setObsCombo), app.settings.obsCaptureMode);
     if (app.setLangCombo) gtk_combo_box_set_active(GTK_COMBO_BOX(app.setLangCombo), kuro_i18n::clampLanguage(app.settings.language));
     if (app.setSkinsDirLabel) {
@@ -1977,7 +2152,7 @@ static void showSettingsWindow() {
         g_app->setGamepadCombo = nullptr;
         g_app->setBadgesChk = g_app->setMouseBadgesChk = g_app->setLegendsChk = g_app->setMarqueeChk = g_app->setLevelKeyboardChk = g_app->setTypingLimbCombo = nullptr;
         g_app->setTabletCombo = g_app->setTopmostChk = g_app->setAutohideChk = g_app->setAutoHeadphonesChk = g_app->setClickThroughChk = nullptr;
-        g_app->setAutostartChk = g_app->setHighFpsChk = g_app->setObsCombo = g_app->setObsHideChk = g_app->setLangCombo = nullptr;
+        g_app->setAutostartChk = g_app->setHighFpsChk = g_app->setDesktopCombo = g_app->setObsCombo = g_app->setObsHideChk = g_app->setLangCombo = nullptr;
     }), nullptr);
 
     GtkWidget* outer = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
@@ -2396,6 +2571,23 @@ static void showSettingsWindow() {
     {
         GtkWidget* g = makeTabGrid("system", tr("系统", "System", "Система"));
         int r = 0;
+
+        gtk_grid_attach(GTK_GRID(g), leftLabel(tr("显示于虚拟桌面", "Show on Virtual Desktop", "Виртуальный рабочий стол")), 0, r, 1, 1);
+        app.setDesktopCombo = gtk_combo_box_text_new();
+        gtk_widget_set_hexpand(app.setDesktopCombo, TRUE);
+        gtk_widget_set_tooltip_text(app.setDesktopCombo,
+            tr("切换后立即生效；按 KDE 桌面 ID 保存，重命名或排序后仍保持选择。",
+               "Applies immediately and follows the KDE desktop ID across renames or reordering.",
+               "Применяется сразу; выбор сохраняется по ID KDE при переименовании и перестановке."));
+        g_signal_connect(app.setDesktopCombo, "changed", G_CALLBACK(+[](GtkComboBox* cb, gpointer) {
+            if (g_app->settingsUpdating) return;
+            const gchar* id = gtk_combo_box_get_active_id(cb);
+            if (!id) return;
+            g_app->settings.virtualDesktopId = std::strcmp(id, "all") == 0 ? "" : id;
+            g_app->settings.save();
+            applyVirtualDesktop(*g_app, false);
+        }), nullptr);
+        gtk_grid_attach(GTK_GRID(g), app.setDesktopCombo, 1, r++, 2, 1);
 
         app.setTopmostChk = gtk_check_button_new_with_label(tr("窗口置顶显示", "Always On Top", "Поверх всех окон"));
         g_signal_connect(app.setTopmostChk, "toggled", G_CALLBACK(+[](GtkToggleButton* b, gpointer) {
@@ -3753,7 +3945,7 @@ int main(int argc, char** argv) {
     gtk_window_set_skip_pager_hint(GTK_WINDOW(app.window), app.settings.obsCaptureMode == 0);
     gtk_window_set_accept_focus(GTK_WINDOW(app.window), FALSE);
     gtk_window_set_type_hint(GTK_WINDOW(app.window), app.settings.obsCaptureMode == 0 ? GDK_WINDOW_TYPE_HINT_UTILITY : GDK_WINDOW_TYPE_HINT_NORMAL);
-    gtk_window_stick(GTK_WINDOW(app.window));
+    if (app.settings.virtualDesktopId.empty()) gtk_window_stick(GTK_WINDOW(app.window));
     gtk_widget_set_app_paintable(app.window, TRUE);
 
     GdkScreen* screen = gtk_widget_get_screen(app.window);
@@ -3830,6 +4022,7 @@ int main(int argc, char** argv) {
 
     applyWindowScaleAndPos(app, false);
     gtk_widget_show_all(app.window);
+    applyVirtualDesktop(app);
     refreshWindowGeometry(app);
 
     app.lastTickTime = nowSeconds();
