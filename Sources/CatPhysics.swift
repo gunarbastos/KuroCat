@@ -1968,6 +1968,7 @@ struct SkinSpec {
         return 0
     }
 
+    var supportsGamepad: Bool { renderStyle != .douni && renderStyle != .beagle }
     var colorpoint: Bool { palette.points != nil }
     func partTexture(_ key: String) -> SkinPartTexture? { partTextures[key] }
     static func partSpaceTextureKey(_ space: SkinSpace) -> String? {
