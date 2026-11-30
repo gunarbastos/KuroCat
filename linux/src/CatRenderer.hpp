@@ -271,6 +271,11 @@ public:
         float bdy = (p.y - 196.0f) / 56.0f;
         if (bdx * bdx + bdy * bdy <= 1.0f) return CatHitZone::Body;
 
+        if (isClassicBlack(skin) && physics.holdsGamepad()) {
+            float y = p.y - physics.gamepad.boardY(physics.time);
+            return std::fabs(p.x - cx) <= kurorig::GamepadHitHalfWidth &&
+                y >= kurorig::GamepadHitTop && y <= kurorig::GamepadHitBottom ? CatHitZone::Body : CatHitZone::None;
+        }
         if (p.x >= 58.0f && p.x <= 294.0f && p.y >= 232.0f && p.y <= 296.0f) return CatHitZone::Body;
         return CatHitZone::None;
     }
@@ -386,7 +391,7 @@ public:
         }
 
         if (skin.renderStyle == SkinRenderStyle::Douni) {
-            drawDouniScene(cr, physics, skin, kbSkin, settings.eyeTheme, settings.keyboardMarquee, settings.flipHorizontal);
+            drawDouniScene(cr, physics, skin, kbSkin, settings.eyeTheme, settings.showsKeyboardMarquee(), settings.flipHorizontal);
             if (!physics.floatingKeycaps.empty()) {
                 drawFloatingKeycaps(cr, physics, settings.flipHorizontal);
             }
@@ -401,7 +406,7 @@ public:
         // with scruff-lifted arched neck/back, 4 dangling swinging paws, and limp drooping tail!)
         if (scruff > 0.005f) {
             drawNativeScruffDragCat(cr, physics, skin, settings.eyeTheme, kbSkin, settings.keyboardTheme,
-                                    settings.showKeyLegends, settings.keyboardMarquee, settings.overrideSkinIris, (double)scruff,
+                                    settings.showKeyLegends, settings.showsKeyboardMarquee(), settings.overrideSkinIris, (double)scruff,
                                     settings.flipHorizontal);
             if (!physics.floatingKeycaps.empty()) {
                 drawFloatingKeycaps(cr, physics, settings.flipHorizontal);
@@ -424,15 +429,18 @@ public:
             126.0f + buildOf(skin).headLift + sharedSleepHead - scruff * 22.0f + physics.headOffsetY.value + physics.headPitch.value * 4.8f + breath * 1.1f + lieS * 60.0f
         };
 
-        if (physics.isTabletActive) {
-            drawTablet(cr, physics, settings.keyboardTheme, settings.eyeTheme);
-            if (!physics.leftPawOnMouse || scruff > 0.25f || dizzy > 0.35f || lie > 0.45f) {
-                drawParkedStylus(cr, settings.keyboardTheme, settings.eyeTheme);
+        const bool holdingGamepad = isClassicBlack(skin) && physics.holdsGamepad();
+        if (!holdingGamepad) {
+            if (physics.isTabletActive) {
+                drawTablet(cr, physics, settings.keyboardTheme, settings.eyeTheme);
+                if (!physics.leftPawOnMouse || scruff > 0.25f || dizzy > 0.35f || lie > 0.45f) {
+                    drawParkedStylus(cr, settings.keyboardTheme, settings.eyeTheme);
+                }
+            } else {
+                drawMouse(cr, physics, kbSkin);
             }
-        } else {
-            drawMouse(cr, physics, kbSkin);
+            drawKeyboard(cr, physics, kbSkin, settings.eyeTheme, settings.showKeyLegends, settings.showsKeyboardMarquee(), settings.flipHorizontal);
         }
-        drawKeyboard(cr, physics, kbSkin, settings.eyeTheme, settings.showKeyLegends, settings.keyboardMarquee, settings.flipHorizontal);
         cairo_save(cr);
         if (dizzy > 0.01f) {
             cairo_translate(cr, seatX + fallShiftX, seatY + fallShiftY);
@@ -440,7 +448,7 @@ public:
             cairo_translate(cr, -seatX, -seatY);
         }
 
-        bool tailInFront = (physics.tailTyping.value > 0.05f) || (lieS >= 0.45f);
+        bool tailInFront = !holdingGamepad && (physics.tailTyping.value > 0.05f || lieS >= 0.45f);
         float tailSplitT = -1.0f;
         if (skin.hasPartTexture("tail") && tailInFront) {
             TailCurve tc = tailCurve(seatX, seatY, physics, skin);
@@ -453,18 +461,25 @@ public:
         // Pass 1: unified sticker-style outer white outline for ALL cat skins (optional)
         if (whiteOutlineEnabled()) {
             // Outline connected parts first; fills cover internal tail-root and shoulder seams.
-            drawTail(cr, seatX, seatY, physics, skin, true);
+            if (holdingGamepad) drawGamepadTail(cr, seatX, seatY, physics, skin, false, true);
+            else drawTail(cr, seatX, seatY, physics, skin, true);
             drawEarsLayer(cr, headCenter, physics, skin, true);
             drawUnifiedSilhouette(cr, seatX, seatY, headCenter, breath, physics, skin, true);
-            if (physics.hindFootActive.value > 0.03f) {
-                drawHindFoot(cr, seatX, seatY, physics, skin, true);
+            if (holdingGamepad) {
+                drawFrontPaws(cr, seatX, seatY, breath, physics, skin, true);
+            } else {
+                if (physics.hindFootActive.value > 0.03f) {
+                    drawHindFoot(cr, seatX, seatY, physics, skin, true);
+                }
+                drawFrontPaws(cr, seatX, seatY, breath, physics, skin, true);
             }
-            drawFrontPaws(cr, seatX, seatY, breath, physics, skin, true);
         }
         if (skin.renderStyle == SkinRenderStyle::Dazed) {
             drawDazedSword(cr, seatX, seatY, physics);
         }
-        if (!tailInFront || tailSplitT > 0.0f) {
+        if (holdingGamepad) {
+            drawGamepadTail(cr, seatX, seatY, physics, skin, false);
+        } else if (!tailInFront || tailSplitT > 0.0f) {
             float bEnd = !tailInFront ? 1.0f : tailSplitT;
             drawTail(cr, seatX, seatY, physics, skin, false, 0.0f, bEnd);
             if (!tailInFront && !skin.decorations.empty()) {
@@ -474,14 +489,20 @@ public:
         drawEarsLayer(cr, headCenter, physics, skin);
         drawUnifiedSilhouette(cr, seatX, seatY, headCenter, breath, physics, skin);
 
-        if (physics.hindFootActive.value > 0.03f) {
-            drawHindFoot(cr, seatX, seatY, physics, skin);
-        }
+        if (holdingGamepad) {
+            drawFrontPaws(cr, seatX, seatY, breath, physics, skin);
+            drawGamepad(cr, seatX, physics, whiteOutlineEnabled());
+            drawGamepadTail(cr, seatX, seatY, physics, skin, true);
+        } else {
+            if (physics.hindFootActive.value > 0.03f) {
+                drawHindFoot(cr, seatX, seatY, physics, skin);
+            }
 
-        drawFrontPaws(cr, seatX, seatY, breath, physics, skin);
+            drawFrontPaws(cr, seatX, seatY, breath, physics, skin);
 
-        if (physics.isTabletActive && physics.leftPawOnMouse && scruff <= 0.25f && dizzy <= 0.35f && lie <= 0.45f) {
-            drawHeldStylus(cr, physics, settings.keyboardTheme, settings.eyeTheme);
+            if (physics.isTabletActive && physics.leftPawOnMouse && scruff <= 0.25f && dizzy <= 0.35f && lie <= 0.45f) {
+                drawHeldStylus(cr, physics, settings.keyboardTheme, settings.eyeTheme);
+            }
         }
 
         if (!skin.decorations.empty()) {
@@ -540,7 +561,8 @@ public:
             cairo_restore(cr);
         }
 
-        if (!physics.floatingKeycaps.empty() && !seatedOnlyPass()) {
+        if (holdingGamepad && settings.showKeyBadges) drawGamepadBadges(cr, seatX, physics, settings.flipHorizontal);
+        if (!holdingGamepad && !physics.floatingKeycaps.empty() && !seatedOnlyPass()) {
             drawFloatingKeycaps(cr, physics, settings.flipHorizontal);
         }
         drawSparkles(cr, physics, settings.eyeTheme, settings.flipHorizontal);
@@ -549,6 +571,140 @@ public:
         if (settings.isEditMode) {
             drawEditOverlay(cr, settings.scale, settings.rotationDeg, settings.flipHorizontal);
         }
+    }
+
+    static void drawGamepad(cairo_t* cr, float seatX, const CatPhysics& physics, bool outline) {
+        const auto& pad = physics.gamepad;
+        cairo_save(cr);
+        cairo_translate(cr,seatX,pad.boardY(physics.time));
+        cairo_rotate(cr,pad.angle(physics.time));
+        cairo_scale(cr,pad.scale(),pad.scale());
+        for (const auto& shape : kurorig::GamepadShapes) {
+            if (!(shape.layouts & (1u << (pad.layout-1)))) continue;
+            cairo_new_path(cr);
+            const float* first = shape.path[0].points;
+            if (shape.size == 1) {
+                cairo_save(cr);
+                cairo_translate(cr,first[0]+first[2]/2,first[1]+first[3]/2);
+                cairo_scale(cr,first[2]/2,first[3]/2);
+                cairo_arc(cr,0,0,1,0,6.28318530718);
+                cairo_restore(cr);
+            } else {
+                cairo_move_to(cr,first[0],first[1]);
+                for (int i=1;i<shape.size;++i) {
+                    const auto& node = shape.path[i];
+                    const auto* p = node.points;
+                    if (node.size == 2) cairo_line_to(cr,p[0],p[1]);
+                    else cairo_curve_to(cr,p[0],p[1],p[2],p[3],p[4],p[5]);
+                }
+                cairo_close_path(cr);
+            }
+            if (outline && shape.outline) {
+                cairo_set_source_rgb(cr,1,1,1);
+                cairo_set_line_join(cr,CAIRO_LINE_JOIN_ROUND);
+                cairo_set_line_width(cr,3.2);
+                cairo_stroke_preserve(cr);
+            }
+            cairo_set_source_rgb(cr,((shape.color>>16)&255)/255.0,((shape.color>>8)&255)/255.0,(shape.color&255)/255.0);
+            cairo_fill(cr);
+        }
+        cairo_restore(cr);
+    }
+
+    static void drawGamepadBadges(cairo_t* cr,float seatX,const CatPhysics& ph,bool flipped) {
+        const kuropad::Board board(ph.gamepad,ph.time,seatX);
+        const auto& pad = ph.gamepad;
+        for (bool left : {true,false}) {
+            const auto keys = pad.newest(left);
+            for (int i=0;i<2 && keys[i]>=0;++i) {
+                const int k = keys[i];
+                const auto label = kuropad::Utf8Labels[pad.layout-1][k];
+                const auto p = board.map((left ? -1 : 1)*(kurorig::GamepadBadgeX+i*31),kurorig::GamepadBadgeY-i*9);
+                const auto alpha = pad.badges[k];
+                cairo_save(cr);
+                cairo_translate(cr,p.x,p.y+6*(1-alpha));
+                const float pop = 0.82f+0.18f*alpha;
+                cairo_scale(cr,flipped ? -pop : pop,pop);
+                cairo_select_font_face(cr,"DejaVu Sans",CAIRO_FONT_SLANT_NORMAL,CAIRO_FONT_WEIGHT_BOLD);
+                cairo_set_font_size(cr,10);
+                cairo_text_extents_t extents{};
+                cairo_text_extents(cr,label,&extents);
+                const double w = std::max(21.0,extents.width+11);
+                auto box = [&](double y,unsigned rgb) {
+                    const double x=-w/2,r=5,h=18;
+                    cairo_new_sub_path(cr);
+                    cairo_arc(cr,x+w-r,y+r,r,-1.57079632679,0);
+                    cairo_arc(cr,x+w-r,y+h-r,r,0,1.57079632679);
+                    cairo_arc(cr,x+r,y+h-r,r,1.57079632679,3.14159265359);
+                    cairo_arc(cr,x+r,y+r,r,3.14159265359,4.71238898038);
+                    cairo_close_path(cr);
+                    cairo_set_source_rgba(cr,((rgb>>16)&255)/255.0,((rgb>>8)&255)/255.0,(rgb&255)/255.0,alpha);
+                    cairo_fill(cr);
+                };
+                box(-7,0xB5BBCA); box(-9,0xFFFEF8);
+                const unsigned rgb=k<4 ? kuropad::BadgeColors[pad.layout-1][k] : 0x292A35;
+                cairo_set_source_rgba(cr,((rgb>>16)&255)/255.0,((rgb>>8)&255)/255.0,(rgb&255)/255.0,alpha);
+                cairo_move_to(cr,-extents.width/2-extents.x_bearing,-extents.height/2-extents.y_bearing);
+                cairo_show_text(cr,label);
+                cairo_restore(cr);
+            }
+        }
+    }
+
+    static void drawGamepadTail(cairo_t* cr, float seatX, float seatY, const CatPhysics& physics,
+                                const SkinSpec& skin, bool front, bool outline = false) {
+        using P = kuropad::Point;
+        const kuropad::Board board(physics.gamepad,physics.time,seatX);
+        const float width = kurorig::GamepadTailWidth;
+        const auto fur = skin.palette.tail;
+        auto coil = [&](float a) {
+            const auto p = kuropad::coil(a);
+            return board.map(p.x,p.y);
+        };
+        const auto furColor = static_cast<unsigned>(fur.r*255) << 16
+                            | static_cast<unsigned>(fur.g*255) << 8 | static_cast<unsigned>(fur.b*255);
+        cairo_save(cr);
+        cairo_set_line_cap(cr,CAIRO_LINE_CAP_ROUND);
+        cairo_set_line_join(cr,CAIRO_LINE_JOIN_ROUND);
+        auto color = [&](unsigned rgb,unsigned alpha,float w) {
+            cairo_set_source_rgba(cr,((rgb>>16)&255)/255.0,((rgb>>8)&255)/255.0,(rgb&255)/255.0,alpha/255.0);
+            cairo_set_line_width(cr,w);
+        };
+        auto curve = [&](P a,P b,P c,P d,float w,unsigned rgb,unsigned alpha) {
+            color(rgb,alpha,w);
+            cairo_move_to(cr,a.x,a.y); cairo_curve_to(cr,b.x,b.y,c.x,c.y,d.x,d.y); cairo_stroke(cr);
+        };
+        auto stroke = [&](const std::array<P,19>& points,float w,unsigned rgb,unsigned alpha,float offset) {
+            color(rgb,alpha,w);
+            cairo_move_to(cr,points.front().x+offset,points.front().y);
+            for (std::size_t i=1;i<points.size();++i) cairo_line_to(cr,points[i].x+offset,points[i].y);
+            cairo_stroke(cr);
+        };
+        if (!front) {
+            const P root{seatX+kurorig::GamepadTailRootX,seatY+kurorig::GamepadTailRootY};
+            const P bend{seatX+kurorig::GamepadTailBendX,
+                         board.center.y+kurorig::GamepadTailBendY+std::sin(physics.time*3)*1.2f};
+            const P first{seatX+kurorig::GamepadTailFirstX,seatY+kurorig::GamepadTailFirstY}, second{seatX+kurorig::GamepadTailSecondX,board.center.y+kurorig::GamepadTailSecondY};
+            const P third{bend.x+kurorig::GamepadTailReturnX,bend.y+kurorig::GamepadTailReturnY};
+            curve(root,first,second,bend,outline ? width+3.6f : width,outline ? 0xFFFFFFu : furColor,255);
+            curve(bend,third,board.map(kurorig::GamepadTailBridgeX,kurorig::GamepadTailBridgeY),coil(0),outline ? width+3.6f : width,outline ? 0xFFFFFFu : furColor,255);
+        }
+        for (int half = 0; half < 6; ++half) {
+            if (front && half % 2 != 0) continue;
+            std::array<P,19> points;
+            for (int i = 0; i < 19; ++i) points[i] = coil((half+i/18.0f)*3.14159265359f);
+            if (outline) stroke(points,width+3.6f,0xFFFFFF,255,0);
+            else {
+                if (front) stroke(points,width+2.5f,0x23232C,80,0);
+                stroke(points,width,furColor,255,0);
+                if (front) stroke(points,1.22f,0xB3A8BA,84,-1.5f);
+            }
+        }
+        if (front) {
+            curve(coil(6*3.14159265359f),board.map(kurorig::GamepadTailTipC1X,kurorig::GamepadTailTipC1Y),board.map(kurorig::GamepadTailTipC2X,kurorig::GamepadTailTipC2Y),board.map(kurorig::GamepadTailTipX,kurorig::GamepadTailTipY),7.2f,0x252833,72);
+            curve(coil(6*3.14159265359f),board.map(kurorig::GamepadTailTipC1X,kurorig::GamepadTailTipC1Y),board.map(kurorig::GamepadTailTipC2X,kurorig::GamepadTailTipC2Y),board.map(kurorig::GamepadTailTipX,kurorig::GamepadTailTipY),5.7f,furColor,255);
+        }
+        cairo_restore(cr);
     }
 
     static void drawEditOverlay(cairo_t* cr, float scale, float rotationDeg, bool flipHorizontal) {
@@ -2505,20 +2661,19 @@ private:
                 cairo_matrix_t cm;
                 cairo_get_matrix(cr, &cm);
                 double bakeScale = std::clamp(std::hypot(cm.xx, cm.xy), 1.0, 3.0);
-                // 1) Bake Body regions + marks in local Body space
+                // Bake once in neutral body coordinates. The pose transform belongs on the
+                // draw call, so cached markings follow the torso as it leans and squashes.
                 uint64_t bodyKey = detail::hashSkinPartKey(skin.id, 1, skin.marks.size() + skin.regions.size(), bakeScale);
                 cairo_surface_t* bodySurf = detail::BakedSurfaceCache::instance().find(bodyKey);
-                const int bw = (int)std::ceil(280.0 * bakeScale);
-                const int bh = (int)std::ceil(280.0 * bakeScale);
+                constexpr double halfBodyBakeSize = 140.0;
+                const int bodyPixels = (int)std::ceil(halfBodyBakeSize * 2.0 * bakeScale);
+                const double bodyBakeScale = bodyPixels / (halfBodyBakeSize * 2.0);
                 if (!bodySurf) {
-                    bodySurf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, bw, bh);
+                    bodySurf = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, bodyPixels, bodyPixels);
                     cairo_t* bcr = cairo_create(bodySurf);
-                    cairo_scale(bcr, bakeScale, bakeScale);
-                    cairo_translate(bcr, 140.0, 140.0);
-                    auto localBodyMap = [&](const auto& p) -> Pt {
-                        Pt w = bodyMap(p);
-                        return { w.x - seatX, w.y - seatY };
-                    };
+                    cairo_scale(bcr, bodyBakeScale, bodyBakeScale);
+                    cairo_translate(bcr, halfBodyBakeSize, halfBodyBakeSize);
+                    auto localBodyMap = [](SkinPoint p) -> Pt { return { p.x, p.y }; };
                     for (const SkinRegion& r : skin.regions) {
                         if (r.space == SkinSpace::Body) drawRegion(bcr, r, localBodyMap);
                     }
@@ -2532,8 +2687,9 @@ private:
                 jawSide(cr, false, skin, headCenter, physics);
                 cairo_clip(cr);
                 cairo_translate(cr, seatX, seatY);
-                cairo_scale(cr, 1.0 / bakeScale, 1.0 / bakeScale);
-                cairo_set_source_surface(cr, bodySurf, -bw * 0.5, -bh * 0.5);
+                cairo_rotate(cr, bTilt);
+                cairo_scale(cr, bw * sx / bodyBakeScale, sy / bodyBakeScale);
+                cairo_set_source_surface(cr, bodySurf, -bodyPixels * 0.5, -bodyPixels * 0.5);
                 cairo_paint(cr);
                 cairo_restore(cr);
 
@@ -3676,6 +3832,14 @@ private:
     static void drawFrontPaws(cairo_t* cr, float seatX, float seatY, float breath, const CatPhysics& physics, const SkinSpec& skin, bool outlineOnly = false) {
         Pt lPos = physics.leftPaw.point();
         Pt rPos = physics.rightPaw.point();
+        const bool gamepad = isClassicBlack(skin) && physics.holdsGamepad();
+        if (gamepad) {
+            const kuropad::Board board(physics.gamepad,physics.time,seatX);
+            const auto left = kuropad::paw(board,physics.gamepad,true,physics.gamepad.leftLift,seatX,seatY);
+            const auto right = kuropad::paw(board,physics.gamepad,false,physics.gamepad.rightLift,seatX,seatY);
+            lPos = {left.x,left.y};
+            rPos = {right.x,right.y};
+        }
         float lDist = std::hypot(lPos.x - CatPhysics::LeftPawRest.x, lPos.y - CatPhysics::LeftPawRest.y);
         float rDist = std::hypot(rPos.x - CatPhysics::RightPawRest.x, rPos.y - CatPhysics::RightPawRest.y);
 
@@ -3712,7 +3876,7 @@ private:
         float idleBotY = std::max(std::max(lIdleTop.y, rIdleTop.y) + 14.0f, (seatY + 12.0f + (armLen - 1.0f) * 16.0f) + lieS * 12.0f);
         float elbowFlare = (armLen - 1.0f) * 18.0f;
 
-        if (lDist < 6.0f && !physics.leftPawOnMouse && !physics.leftPawTyping) {
+        if (gamepad ? physics.gamepad.leftLift < 0.055f : (lDist < 6.0f && !physics.leftPawOnMouse && !physics.leftPawTyping)) {
             if (lieS < 0.78f) {
                 cairo_save(cr);
                 if (!outlineOnly && idleAlpha < 0.995) cairo_push_group(cr);
@@ -3726,7 +3890,7 @@ private:
             drawLimb(cr, lSh, mid, lPos, limbStartW, limbEndW, false, 0.78f, skin, true, outlineOnly);
         }
 
-        if (rDist < 6.0f && !physics.rightPawTyping) {
+        if (gamepad ? physics.gamepad.rightLift < 0.055f : (rDist < 6.0f && !physics.rightPawTyping)) {
             if (lieS < 0.78f) {
                 cairo_save(cr);
                 if (!outlineOnly && idleAlpha < 0.995) cairo_push_group(cr);
@@ -4382,7 +4546,7 @@ private:
                                     mouseBodyColor, kbBevelColor, mouseWheelColor, glowBaseColor, ink, catLW, (double)physics.mousePressMiddle.value);
             }
             drawDouniV2Keyboard(cr, physics, kbDeckColor, kbBevelColor, kbKeyColor, kbAccentColor, glowBaseColor,
-                                settings.keyboardMarquee, ink, kbLW, impY, impT);
+                                settings.showsKeyboardMarquee(), ink, kbLW, impY, impT);
             if (grouped) {
                 cairo_pop_group_to_source(cr);
                 cairo_paint_with_alpha(cr, alpha);
@@ -4535,7 +4699,7 @@ private:
         cairo_restore(cr);
 
         drawDouniV2Keyboard(cr, physics, kbDeckColor, kbBevelColor, kbKeyColor, kbAccentColor, glowBaseColor,
-                            settings.keyboardMarquee, ink, kbLW, impY, impT);
+                            settings.showsKeyboardMarquee(), ink, kbLW, impY, impT);
 
         PtD lTarget = { (double)physics.douniLeftKeyTarget.point().x + impT * 10.0, (double)physics.douniLeftKeyTarget.point().y + impY * 8.5 };
         PtD leftToolTarget = isTablet

@@ -3,7 +3,7 @@
 > **所有 AI Agent 与开发者在修改代码、回退提交或发版前，必须先完整阅读本文档！**  
 > 每次完成功能改动、Bug 修复或版本发布后，必须同步更新本文档对应条目。
 
-最后更新：2026-11-29（当前最新线上版本：`v1.6.1`）
+最后更新：2026-11-30（当前最新线上版本：`v1.6.2`）
 
 ---
 
@@ -32,7 +32,7 @@
 
 4. **【红线 · 跨端一致性】四端坐标源与发版顺序**
    - `shared/rig.json` 是头部与身体坐标换算参数的唯一来源；改参数必须先改 `shared/rig.json` → 跑 `python3 scripts/gen-rig.py` → 跑 `bash scripts/check-rig.sh`。
-   - 任何核心修复与交互改动必须同步覆盖 **macOS (`Sources/`)、Windows (`windows/src/`)、Linux (`linux/src/`)** 三端；修改版本号必须同步更新 5 处：`Resources/Info.plist`、`windows/resource.rc`、`windows/app.manifest`、`windows/src/main.cpp`、`linux/src/main.cpp`。
+   - 任何核心修复与交互改动必须同步覆盖 **macOS (`Sources/`)、Windows (`windows/src/`)、Linux (`linux/src/`)** 三端；修改版本号必须同步更新 6 处：`Resources/Info.plist`、`Sources/AppDelegate.swift`、`windows/resource.rc`、`windows/app.manifest`、`windows/src/main.cpp`、`linux/src/main.cpp`。
    - 若皮肤格式或上限升级（如 `formatVersion 2`、`minAppVersion`），必须**先发布桌宠新版本，再上线皮肤工坊**。
 
 5. **【红线 · 安全】自动更新必须校验后才能安装**
@@ -52,11 +52,22 @@
 
 | 优先级 | 状态 | 问题描述与明确要求 | 涉及端 | 备注 |
 |---|---|---|---|---|
-| **P0** | ✅ **已发布（v1.6.0）并在 fork 复核** | **被拎起的手臂与坐下的手臂状态/颜色不一致（回归）**：上游已在 macOS / Windows / Linux 三端 `drawDragLimb` 恢复与坐姿 `drawIdleFrontLeg` 一致的肩部透明渐隐 + `legs` + `leftArm`/`rightArm` 自定义花纹 + `paws` 爪套；fork 迁移至 v1.6.1 时保留该修复，同时恢复本 fork 的「点击即揪后颈」交互。 | macOS / Windows / Linux | 不再单独重做旧 P0；以 v1.6.1 实现为基线 |
+| **P0** | ✅ **已发布（v1.6.0）并在 fork 复核** | **被拎起的手臂与坐下的手臂状态/颜色不一致（回归）**：上游已在 macOS / Windows / Linux 三端 `drawDragLimb` 恢复与坐姿 `drawIdleFrontLeg` 一致的肩部透明渐隐 + `legs` + `leftArm`/`rightArm` 自定义花纹 + `paws` 爪套；fork 迁移至 v1.6.2 时保留该修复，同时恢复本 fork 的「点击即揪后颈」交互。 | macOS / Windows / Linux | 不再单独重做旧 P0；以 v1.6.2 实现为基线 |
 | **P1** | 🟡 跟进中 | **社区旧版头壳（`skull`）皮肤原文件迁移**：社区皮肤 `Dora`、`手绘侏儒兔` 仍使用 `skull` 部位（工坊打开会弹一键迁移提示，原文件暂未改，待与作者沟通）。 | KuroCat-Workshop | 见 `KuroCat-皮肤工坊修复交接.md` |
 | **P1** | 🟡 长期规划 | **网页专属造型同步到桌宠端**：社区皮肤「大喵」「奶咪」使用的造型目前仅网页工坊支持，导入桌宠会退化为普通小猫（工坊已加 ⚠ 提示）。 | 三端渲染器 | 后续版本按需补齐 |
-| **P0** | 🟢 **已修复（待发版）** | **自动更新无完整性校验**：三端此前从 `kurocat-download.app.workbuddy.host` 下载 `version.json` 与安装包，没有任何签名/哈希校验，下载地址也来自 JSON；macOS 还可通过 `osascript … with administrator privileges` 提权。现改为以 GitHub Release 的 SHA-256 为准校验后再安装，见红线第 5 条。 | macOS / Windows / Linux | 已整合进 v1.6.1 迁移分支 |
-| **P1** | 🟡 **已定位并修正误判（待权限生效后实机复测）** | **KDE Wayland 头部只在部分窗口上跟踪**：进一步实测确认边界不是显示器，而是窗口后端；X11/XWayland 的 ChatGPT Desktop、TG Repo Manager 上可跟踪，原生 Wayland 的 Brave、Firefox、Kate、Obsidian、Transducer 及空桌面上冻结。当前用户不在 `input` 组，普通鼠标设备均为 `root:input`，KuroCat 只能打开 `plugdev` 下的 Tartarus；旧逻辑把“打开任意 evdev 键盘/控制器”误当成“已有 evdev 鼠标”，继而选择始终为零的相对移动。现仅在成功打开具备 `REL_X + REL_Y` 的设备时启用 evdev 鼠标源，否则保留有限的 XWayland 回退并明确提示权限；GDK 逻辑坐标重锚定与跨屏估算继续保留。 | Linux / KDE Wayland | **完整覆盖原生 Wayland 仍需** `sudo usermod -aG input $USER` 后重新登录；测试需确认空桌面、原生 Wayland 窗口、XWayland 窗口及三屏边界均连续跟踪 |
+| **P0** | ✅ **已纳入 v1.6.2 并在 fork 复核** | **自动更新无完整性校验**：三端此前从 `kurocat-download.app.workbuddy.host` 下载 `version.json` 与安装包，没有任何签名/哈希校验，下载地址也来自 JSON；macOS 还可通过 `osascript … with administrator privileges` 提权。现改为以 GitHub Release 的 SHA-256 为准校验后再安装，见红线第 5 条。 | macOS / Windows / Linux | 上游 #64 与 fork 迁移结果一致 |
+| **P1** | 🟢 **已修正并安装，待次日实机体验确认** | **KDE Wayland 头部只在部分窗口上跟踪**：实测确认边界不是显示器，而是窗口后端；X11/XWayland 的 ChatGPT Desktop、TG Repo Manager 上可跟踪，原生 Wayland 的 Brave、Firefox、Kate、Obsidian、Transducer 及空桌面上冻结。根因是用户此前不在 `input` 组，普通鼠标设备不可读，同时旧逻辑把可访问的 Tartarus 误当成 evdev 鼠标。现已加入 `input` 组并重启；v1.6.2 fork 仅在成功打开具备 `REL_X + REL_Y` 的设备时启用 evdev 鼠标源，结合上游 XWayland 重锚定，并保留明确权限提示。 | Linux / KDE Wayland | 次日确认空桌面、原生 Wayland 窗口、XWayland 窗口、三屏边界及摸猫后均连续跟踪 |
+| **P1** | ✅ **已纳入 v1.6.2** | **完整多语言 + 俄语**：英文界面此前仍有大量中文（macOS 全部更新弹窗、`showInfoAlert`「好」、Linux GTK 对话框、换装间、皮肤导入/删除提示等）。现三端所有界面文案改为 简体中文 / English / Русский 三语，设置里可选；皮肤解析错误、Linux 安装脚本、`.desktop`、macOS 权限说明也已本地化。README 默认改为英文（`README.zh-CN.md`、`README.ru.md`），皮肤格式文档新增英文/俄文版。 | macOS / Windows / Linux / 文档 | 已合并至 `main`（[#65](https://github.com/chanke17/KuroCat/pull/65) / [#68](https://github.com/chanke17/KuroCat/pull/68)） |
+| **P1** | ✅ **已纳入 v1.6.2** | **混合分辨率双屏切换焦点时桌宠消失**。全屏判断改为按前台窗口实际所在的屏幕比较。 | macOS | [#51](https://github.com/chanke17/KuroCat/issues/51) / [#53](https://github.com/chanke17/KuroCat/pull/53) |
+| **P1** | 🟡 签名流程已接入，待凭据 | **Windows 发布物签名与安全产品拦截**。签名版待 SignPath 配置及发版验证，Defender 隔离待 Microsoft 分析。 | Windows | [#41](https://github.com/chanke17/KuroCat/issues/41) / [#25](https://github.com/chanke17/KuroCat/issues/25) |
+| **P1** | 🟡 已补恢复逻辑，待原环境复测 | **云桌面按键与自启 UAC**。登录自启使用普通权限，补齐虚拟 Delete 键映射，普通键只走回退通道时重新注册原始输入和键盘钩子。 | Windows | [#57](https://github.com/chanke17/KuroCat/issues/57) / [#67](https://github.com/chanke17/KuroCat/pull/67)，纳入 v1.6.2 |
+| **P1** | 🟡 已调整检测，待原环境复测 | **实际全屏后桌宠仍然显示**。检查覆盖所在屏幕的可见窗口，包括高于普通层级的全屏窗口。 | macOS | [#59](https://github.com/chanke17/KuroCat/issues/59)，纳入 v1.6.2 |
+| **P2** | ✅ **已纳入 v1.6.2** | **无键鼠输入时听歌动画掉帧**。Windows 和 Linux 播放音乐时至少按约 30 FPS 调度，macOS 已随 v1.6.1 修复。 | Windows / Linux | [#52](https://github.com/chanke17/KuroCat/issues/52) / [#67](https://github.com/chanke17/KuroCat/pull/67) |
+| **P2** | ✅ **已纳入 v1.6.2** | **身体倾斜时缓存花纹方向不一致**。Linux 缓存中立姿态下的花纹，绘制时套用身体变换，与 macOS 和 Windows 的动态花纹行为一致。 | Linux | [#56](https://github.com/chanke17/KuroCat/issues/56) / [#67](https://github.com/chanke17/KuroCat/pull/67) |
+| **P2** | 🔴 待处理 | **耳机杯位置与猫耳不匹配**。 | 三端渲染器 | [#60](https://github.com/chanke17/KuroCat/issues/60) |
+| **P2** | ✅ **已纳入 v1.6.2** | **经典小黑猫手柄模式**：长尾绕三圈悬住面朝小猫的手柄，单键和双键实时抬爪并显示气泡。支持 Xbox、PlayStation、Nintendo Switch 首次选择和设置切换。 | macOS / Windows / Linux | [手柄设计](gamepad-mode-design.md) |
+| **P2** | ✅ **已纳入 v1.6.2** | **始终保持狩猎姿态**：设置开启后保持捕猎圆眼和低伏姿势，暂停自动睡眠和摇鼠眩晕。 | macOS / Windows / Linux | [#70](https://github.com/chanke17/KuroCat/pull/70) |
+| **P2** | ✅ **已纳入 v1.6.2** | **按键气泡随系统键盘布局**：气泡显示当前布局的基础字符，猫爪和键盘动画仍依据实体键位。 | macOS / Windows / Linux | [#71](https://github.com/chanke17/KuroCat/pull/71) |
 | **P2** | 🟢 已建机制 | **官网桌宠与工坊 `renderer.js` / `spec.js` 保持单源同步**：通过 `scripts/sync-web-renderer.sh` 与 `scripts/sync-web-spec.sh` 由 `check-rig.sh` 自动卡点。 | 官网 / 工坊 | CI 已强制校验 |
 
 ---
@@ -64,7 +75,7 @@
 ## 三、历史版本更新与 Bug 修复全量记录
 
 ### `Unreleased`（fork）
-- **迁移到 v1.6.1 基线**：整合 12 部位像素贴图、3D 头部/四肢/尾巴弯曲贴图、爪尖直绘、应用内更新日志，以及 v1.6.1 的头身裁剪、音乐帧率、拎起下巴、爪尖与暹罗猫坐姿前臂修复。
+- **迁移到 v1.6.2 基线**：整合手柄模式、三语界面、按当前键盘布局显示气泡、全屏/输入恢复、桌面互动、音乐动画与 Linux 缓存花纹修复，同时保留 fork 的分体键盘、咕噜音频、原生托盘、点击即揪后颈和 Wayland 输入源修正。
 - **保留 fork 拖拽红线**：上游 v1.6.0 改回原位拖拽；本 fork 三端重新恢复 `scruffPinchCanvasPoint`，继续保持点击处平滑对齐后颈，同时保留 v1.6.1 前臂、耳机与喷枪缓存修复。
 - **KDE Wayland 跟踪诊断与输入源修正**：实测确认所谓“被选中显示器”实际是 XWayland 窗口边界；用户无普通鼠标 evdev 权限时，ChatGPT Desktop / TG Repo Manager 等 X11 应用可见，而 Brave / Firefox / Kate / Obsidian / Transducer 和空桌面不可见。Linux 端不再把可访问的 Tartarus 等非鼠标设备误判为全局鼠标源，仅对带 `REL_X + REL_Y` 的 evdev 设备启用内核相对移动；无权限时保留有限 XWayland 回退并显示明确提示。完整原生 Wayland 跟踪仍需加入 `input` 组并重新登录。
 - **Kinesis Advantage 360 分体键盘造型**：三端右键菜单新增「键盘造型」，可在原 65% 紧凑键盘与双键井、中央拇指区的 Advantage 360 风格之间切换；分体造型按真实左右键井重新排列 68 个键（`+12345` / `67890-`、左右字母区、独立底行及双侧 6 键拇指区），选择会持久化，现有 `.kurokb` 配色可直接应用于两种造型。
@@ -76,6 +87,47 @@
 - **托盘菜单一致性**：Linux 优先通过运行时加载的 AppIndicator 原生导出完整右键菜单，避免 KDE/Wayland 的 `xembedsniproxy` 丢失 `GtkStatusIcon` 右键事件；未安装 AppIndicator 的旧 UOS/Kylin/Deepin 仍使用带诊断日志的 `GtkStatusIcon` 兼容路径。Windows 与 macOS 已确认由托盘和桌宠共用同一菜单构建逻辑。
 - **托盘菜单自动回归**：`tests/tray/run-private-display-test.sh` 在隔离的 Xephyr 显示器和 D-Bus 会话中启动私有 StatusNotifier 主机，以 XTest 注入真实右键，校验导出的菜单命令并仅在菜单保持映射时截图通过。
 - **原托盘图标保留**：将原 `GtkStatusIcon` 内存绘制的 32×32 黑猫头与荧光绿眼睛等比转为独立 `kurocat-tray.svg`，供 AppIndicator 原生菜单路径使用，避免退回旧 XEmbed 后端。
+
+### `v1.6.2`（2026-11-29）
+
+#### 手柄模式
+- 经典小黑猫用长尾绕三圈悬住朝向自己的手柄。单键抬同侧爪，双键抬双爪，按键气泡即时跟随输入，摇杆可驱动视线。
+- 首次连接时可确认 Xbox、PlayStation 或 Nintendo Switch 布局，之后可在「设置 → 互动 → 手柄模式」里改选、自动询问或关闭。macOS 读取 Game Controller，Windows 读取 XInput 和 Raw Input HID，Linux 读取 evdev 或 joydev。
+
+#### 按键气泡与多语言界面
+- 按键气泡根据系统公开的当前键盘布局显示基础字符，实体键位继续驱动猫爪和键盘动画。输入法候选及组合文本沿用按键标签（#69 / #71）。
+- macOS 权限提示按文案宽度调整显示和点击区域，三端缩短容易被截断的俄文设置标签（#68）。
+
+#### 桌宠互动与 OBS
+- 三端双击打开缩放编辑框后，点击框外自动退出。角点缩放和旋转仍在框内操作。
+- 三端「设置 → 互动」新增「始终保持狩猎姿态」。开启时保持捕猎圆眼和低伏姿势，暂停自动睡眠和快速晃鼠触发的眩晕（#70）。
+- 三端启用 OBS 绿幕时暂停键盘流光，退出绿幕后恢复原本的流光设置。
+- Windows 自动戴耳机需要应用或输出设备测到音量峰值。停播后仍保留原有的短暂静音缓冲。
+
+#### 全屏、输入和音乐动画（含 #67）
+- **macOS** 检测实际覆盖窗口所在屏幕的全屏窗口，并在睡眠唤醒后恢复全屏检测（#59）。
+- **Windows** 自启注册表命令改为普通权限启动。普通按键只通过回退通道到达时恢复键盘输入，支持云桌面没有扫描码的 Delete 键（#57）。
+- **Linux** 在 XWayland 光标坐标停更时用已有 evdev 相对位移保持视线跟随，精确坐标恢复后重新对齐。抚摸和悬停判定仅使用精确坐标（#39）。
+- **Windows / Linux** 持续播放音乐时保持约 30 FPS 的动画调度，沿用 #54 提供的修复（#52）。
+- **Linux** 复杂皮肤的身体花纹保留缓存，并在显示时随身体倾斜和压缩（#56）。
+
+#### Windows 发布签名
+- 版本标签构建可使用 SignPath。配置 `SIGNPATH_API_TOKEN` 仓库 Secret 和 `SIGNPATH_ORGANIZATION_ID`、`SIGNPATH_PROJECT_SLUG`、`SIGNPATH_SIGNING_POLICY_SLUG` 三项仓库变量后，发布流程会验证签名，再用签名文件生成 EXE 和 ZIP（#41）。
+- 仓库当前尚未配置 SignPath。Defender 检测结果需由 Microsoft 分析（#25）。
+
+#### 多屏全屏判断（#53）
+- macOS 以重叠面积最大的屏幕为准判断前台窗口是否全屏，解决焦点切到外接大屏后桌宠被误隐藏的问题（#51）。
+
+#### 多语言（#65）
+- **界面语言**：新增俄语，三端设置里的语言选项改为 简体中文 / English / Русский；默认仍为简体中文。
+  - macOS：`AppLanguage` + `L(zh, en, ru)`（`UserDefaults` 键 `KuroCat.Language` 取值 `zh` / `en` / `ru`）；新增 `Resources/*.lproj/InfoPlist.strings`（输入监控权限说明三语）。
+  - Windows：`CatSettings::language`（注册表 `Language` = 0/1/2，同时继续写 `LanguageEnglish` 兼容旧版）+ `pickLang()`。
+  - Linux：`settings.language`（配置 `language=0/1/2`，继续写 `isEnglish`）+ `T()` / `TS()`；`.desktop` 加 `Name[ru]`/`Comment[ru]`，`install.sh` / `uninstall.sh` 按终端语言输出，新增 `INSTALL.en.txt` / `INSTALL.ru.txt`。
+  - 共享：`shared/UiLanguage.hpp`（`kuro_i18n::tr()`），`SkinSpec.hpp` / `KeyboardSkinSpec.hpp` / 两端 `SkinLibrary.hpp` 的错误信息随界面语言切换；`parse_test` 增加英/俄抽查（默认仍断言中文）。
+  - 修复英文界面残留中文：macOS 更新弹窗与 `showInfoAlert`、Linux 更新/换装间/删除对话框、Windows 换装间与托盘气泡、内置皮肤名等。
+- **文档**：`README.md` 改为英文版，中文移至 `README.zh-CN.md`，新增 `README.ru.md`，三份顶部互相切换；新增 `docs/skin-format.en.md`、`docs/skin-format.ru.md`。
+
+#### 自动更新校验（#64）
 - **安全修复 · 自动更新校验**：三端改为先请求 GitHub Release API 获取版本号与资源 SHA-256，再从 GitHub（失败时回退 WorkBuddy 镜像）下载，**哈希一致才安装**；下载地址只由常量 + 校验过的 tag 拼接。GitHub 不可达时镜像只做新版提示，点击更新改为打开下载页。
 - **macOS**：使用 CryptoKit 校验 SHA-256，并用 Security 框架校验新 `KuroCat.app` 代码签名（正式签名版需与当前 App 的 designated requirement 一致，本地 ad-hoc 构建仅做哈希校验）；移除 `osascript` 管理员提权路径，目录不可写时提示并打开下载页。
 - **Windows**：`fetchWorkBuddyPath` 改为通用 `fetchHttpsPath`（带 GitHub `Accept` 头、256 MB 上限），保留 `MZ`/大小检查并新增 SHA-256 校验。
@@ -83,7 +135,7 @@
 - 默认下载页改为 `https://github.com/chanke17/KuroCat/releases/latest`，镜像页仅在 GitHub 不可达时使用。
 - 新增共享实现 `shared/UpdateVerify.hpp` 与测试 `tests/update-verify/update_verify_test.cpp`。
 
-### `v1.6.1`（2026-11-28 · 当前线上最新）
+### `v1.6.1`（2026-11-28）
 - 修复 macOS v2 皮肤头身裁剪和音乐播放时的渲染帧率，调整拎起下巴、爪尖与暹罗猫坐姿前臂。
 
 ### `v1.6.0`（2026-11-28）
@@ -94,7 +146,7 @@
 - **交互优化**：拖拽时**点击处即平滑对齐小猫后颈**（三端同步新增 `scruffPinchCanvasPoint`，按住拖拽时窗口平滑将后颈滑到光标处，惯性取纯鼠标位移，轻点/双击不跳动）。
 - **性能优化**：修复**带喷枪（Airbrush）皮肤严重卡顿**问题（macOS 预烘焙 64×64 `CGImage` 印章、Linux 预烘焙 64×64 `cairo_surface_t*` 印章、Windows 降级软光栅 `HighQualityBilinear` 为 `Bilinear`）。
 - **拖拽回退与保留**：将拖拽动画回退至经典正面拎起样式，完整保留**听歌拖拽保留 2.5D 耳机与飘动音符**以及 `v1.5.3` 全部皮肤工坊/Rig 升级。
-- **已知回归（P0 待修）**：本次回退误带回了旧版 `drawDragLimb` 前臂配色逻辑，需在下一版立刻恢复前臂与坐姿统一。
+- **已知回归（P0 待修）**：本次回退误带回了旧版 `drawDragLimb` 前臂配色逻辑，已在 v1.6.0 恢复前臂与坐姿统一。
 
 ### `v1.5.3`（2026-11-27）
 - **皮肤格式与四端坐标统一**：
