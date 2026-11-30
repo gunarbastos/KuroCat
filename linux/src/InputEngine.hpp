@@ -632,10 +632,16 @@ private:
 
     // MARK: - Layer 2: Kernel evdev (/dev/input/event* — Works on Wayland + X11 + Games!)
 
-    static bool hasEvKeyBit(int fd) {
-        unsigned long evBits[(EV_MAX / (8 * sizeof(unsigned long))) + 1] = {0};
-        if (ioctl(fd, EVIOCGBIT(0, sizeof(evBits)), evBits) < 0) return false;
-        return (evBits[EV_KEY / (8 * sizeof(unsigned long))] & (1UL << (EV_KEY % (8 * sizeof(unsigned long))))) != 0;
+    static bool hasMappedKeyboardKey(int fd) {
+        constexpr size_t keyWords = (KEY_MAX / (8 * sizeof(unsigned long))) + 1;
+        unsigned long keyBits[keyWords]{};
+        if (ioctl(fd, EVIOCGBIT(EV_KEY, sizeof(keyBits)), keyBits) < 0) return false;
+        for (unsigned code = 0; code <= KEY_MAX; ++code) {
+            const bool present = (keyBits[code / (8 * sizeof(unsigned long))] &
+                                  (1UL << (code % (8 * sizeof(unsigned long))))) != 0;
+            if (present && mapLinuxEvdevKey(static_cast<uint16_t>(code)) != PhysicalKey::None) return true;
+        }
+        return false;
     }
 
     static bool hasEvRelativePointer(int fd) {
@@ -668,7 +674,10 @@ private:
                 int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK);
                 if (fd >= 0) {
                     const bool pointer = hasEvRelativePointer(fd);
-                    if (hasEvKeyBit(fd) || pointer) devices.push_back({fd, pointer});
+                    // EV_KEY also describes gamepad buttons. Retain only devices that
+                    // expose an actual mapped keyboard key or a real relative pointer;
+                    // the controller subsystem owns gamepads and should be their sole reader.
+                    if (hasMappedKeyboardKey(fd) || pointer) devices.push_back({fd, pointer});
                     else close(fd);
                 }
             }
