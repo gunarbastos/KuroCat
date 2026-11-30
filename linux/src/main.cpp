@@ -193,6 +193,41 @@ struct LinuxApp {
 
 static LinuxApp* g_app = nullptr;
 
+// GTK's X11 move request can be constrained to _NET_WORKAREA while a utility window is being
+// dragged.  KWin exposes that legacy property as one desktop-wide rectangle, so on vertically
+// staggered monitor layouts it ends at the primary monitor's panel even when a side monitor
+// continues farther down.  _NET_MOVERESIZE_WINDOW carries the intended global coordinates to the
+// window manager directly and lets KWin resolve them against the actual destination output.
+static void movePetWindowExact(GtkWidget* widget, int x, int y) {
+    if (!widget) return;
+    GdkWindow* window = gtk_widget_get_window(widget);
+    if (!window || !GDK_IS_X11_WINDOW(window)) {
+        gtk_window_move(GTK_WINDOW(widget), x, y);
+        return;
+    }
+
+    GdkDisplay* display = gdk_window_get_display(window);
+    Display* xDisplay = gdk_x11_display_get_xdisplay(display);
+    Window xWindow = gdk_x11_window_get_xid(window);
+    Window root = DefaultRootWindow(xDisplay);
+    Atom moveresize = XInternAtom(xDisplay, "_NET_MOVERESIZE_WINDOW", False);
+
+    XEvent event{};
+    event.xclient.type = ClientMessage;
+    event.xclient.display = xDisplay;
+    event.xclient.window = xWindow;
+    event.xclient.message_type = moveresize;
+    event.xclient.format = 32;
+    event.xclient.data.l[0] = NorthWestGravity | (1L << 8) | (1L << 9) | (1L << 12);
+    event.xclient.data.l[1] = x;
+    event.xclient.data.l[2] = y;
+    if (!XSendEvent(xDisplay, root, False, SubstructureRedirectMask | SubstructureNotifyMask, &event)) {
+        gtk_window_move(GTK_WINDOW(widget), x, y);
+        return;
+    }
+    XFlush(xDisplay);
+}
+
 static void trayDebug(const char* format, ...) {
     if (!std::getenv("KUROCAT_TRAY_DEBUG")) return;
     std::fprintf(stderr, "[kurocat:tray] ");
@@ -659,7 +694,7 @@ static void applyOBSMode(LinuxApp& app) {
         gtk_window_set_keep_below(GTK_WINDOW(app.window), FALSE);
         gtk_window_set_keep_above(GTK_WINDOW(app.window), app.settings.alwaysOnTop ? TRUE : FALSE);
         if (app.hasSavedObsPos) {
-            gtk_window_move(GTK_WINDOW(app.window), app.savedObsPosX, app.savedObsPosY);
+            movePetWindowExact(app.window, app.savedObsPosX, app.savedObsPosY);
             app.hasSavedObsPos = false;
         }
     }
@@ -744,7 +779,7 @@ static void applyWindowScaleAndPos(LinuxApp& app, bool anchorBottomCenter) {
     app.settings.posX = x;
     app.settings.posY = y;
     gtk_window_resize(GTK_WINDOW(app.window), newW, newH);
-    gtk_window_move(GTK_WINDOW(app.window), x, y);
+    movePetWindowExact(app.window, x, y);
     gtk_window_set_keep_above(GTK_WINDOW(app.window), app.settings.alwaysOnTop ? TRUE : FALSE);
     updateInputShape(app);
     app.settings.save();
@@ -3225,7 +3260,7 @@ static gboolean onMotionNotify(GtkWidget*, GdkEventMotion* evt, gpointer) {
             ? (int)std::round(g_app->resizeAnchorY - nh) : (int)std::round(g_app->resizeAnchorY);
         g_app->settings.scale = newScale;
         gtk_window_resize(GTK_WINDOW(g_app->window), nw, nh);
-        gtk_window_move(GTK_WINDOW(g_app->window), nx, ny);
+        movePetWindowExact(g_app->window, nx, ny);
         return TRUE;
     }
     if (g_app->isDragging) {
@@ -3240,7 +3275,7 @@ static gboolean onMotionNotify(GtkWidget*, GdkEventMotion* evt, gpointer) {
         float localDx = dx * c - dy * s;
         float localDy = dx * s + dy * c;
         g_app->physics.setDragging(g_app->settings.enableDragAnimation, g_app->settings.flipHorizontal ? -localDx : localDx, localDy);
-        gtk_window_move(GTK_WINDOW(g_app->window), nx, ny);
+        movePetWindowExact(g_app->window, nx, ny);
         return TRUE;
     }
     return FALSE;
@@ -4048,6 +4083,10 @@ int main(int argc, char** argv) {
 
     applyWindowScaleAndPos(app, false);
     gtk_widget_show_all(app.window);
+    // The first position is set before realization so GTK can size/map the window. Re-issue it
+    // after KWin manages the XWayland surface, otherwise a saved position in a side monitor's
+    // lower extension can be pulled back into the primary monitor's legacy work area.
+    movePetWindowExact(app.window, app.settings.posX, app.settings.posY);
     applyVirtualDesktop(app);
     refreshWindowGeometry(app);
 
