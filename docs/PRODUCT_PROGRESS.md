@@ -3,7 +3,7 @@
 > **所有 AI Agent 与开发者在修改代码、回退提交或发版前，必须先完整阅读本文档！**  
 > 每次完成功能改动、Bug 修复或版本发布后，必须同步更新本文档对应条目。
 
-最后更新：2026-11-30（当前最新线上版本：`v1.6.3`）
+最后更新：2026-12-02（当前最新线上版本：`v1.6.3`）
 
 ---
 
@@ -57,6 +57,7 @@
 | **P1** | 🟡 长期规划 | **网页专属造型同步到桌宠端**：社区皮肤「大喵」「奶咪」使用的造型目前仅网页工坊支持，导入桌宠会退化为普通小猫（工坊已加 ⚠ 提示）。 | 三端渲染器 | 后续版本按需补齐 |
 | **P0** | ✅ **已纳入 v1.6.2 并在 fork 复核** | **自动更新无完整性校验**：三端此前从 `kurocat-download.app.workbuddy.host` 下载 `version.json` 与安装包，没有任何签名/哈希校验，下载地址也来自 JSON；macOS 还可通过 `osascript … with administrator privileges` 提权。现改为以 GitHub Release 的 SHA-256 为准校验后再安装，见红线第 5 条。 | macOS / Windows / Linux | 上游 #64 与 fork 迁移结果一致 |
 | **P1** | 🟢 **已修正并安装，待次日实机体验确认** | **KDE Wayland 头部只在部分窗口上跟踪**：实测确认边界不是显示器，而是窗口后端；X11/XWayland 的 ChatGPT Desktop、TG Repo Manager 上可跟踪，原生 Wayland 的 Brave、Firefox、Kate、Obsidian、Transducer 及空桌面上冻结。根因是用户此前不在 `input` 组，普通鼠标设备不可读，同时旧逻辑把可访问的 Tartarus 误当成 evdev 鼠标。现已加入 `input` 组并重启；v1.6.2 fork 仅在成功打开具备 `REL_X + REL_Y` 的设备时启用 evdev 鼠标源，结合上游 XWayland 重锚定，并保留明确权限提示。 | Linux / KDE Wayland | 次日确认空桌面、原生 Wayland 窗口、XWayland 窗口、三屏边界及摸猫后均连续跟踪 |
+| **P1** | 🟢 **fork 已修复并安装，待三模式实机热切换确认** | **Wayland 鼠标仅 2.4 GHz 模式连续跟踪，蓝牙/USB 切换后冻结**：evdev 键鼠线程此前只在 KuroCat 启动时扫描一次 `/dev/input/event*`，因此运行中切换连接模式所创建的新节点不会被打开；仍连接的休眠接收器又会让全局 `isEvdevPointerActive` 持续为真，使新模式只能依赖从未打开的 evdev 节点。现改为每 0.5 秒核对设备节点身份、热添加新节点、移除断开/复用节点并重算指针可用状态。 | Linux / KDE Wayland | 用同一只 Scimitar 依次验证 2.4 GHz → 蓝牙 → 有线 USB → 2.4 GHz，无需重启 KuroCat |
 | **P1** | ✅ **已纳入 v1.6.2** | **完整多语言 + 俄语**：英文界面此前仍有大量中文（macOS 全部更新弹窗、`showInfoAlert`「好」、Linux GTK 对话框、换装间、皮肤导入/删除提示等）。现三端所有界面文案改为 简体中文 / English / Русский 三语，设置里可选；皮肤解析错误、Linux 安装脚本、`.desktop`、macOS 权限说明也已本地化。README 默认改为英文（`README.zh-CN.md`、`README.ru.md`），皮肤格式文档新增英文/俄文版。 | macOS / Windows / Linux / 文档 | 已合并至 `main`（[#65](https://github.com/chanke17/KuroCat/pull/65) / [#68](https://github.com/chanke17/KuroCat/pull/68)） |
 | **P1** | ✅ **已纳入 v1.6.2** | **混合分辨率双屏切换焦点时桌宠消失**。全屏判断改为按前台窗口实际所在的屏幕比较。 | macOS | [#51](https://github.com/chanke17/KuroCat/issues/51) / [#53](https://github.com/chanke17/KuroCat/pull/53) |
 | **P1** | 🟡 签名流程已接入，待凭据 | **Windows 发布物签名与安全产品拦截**。签名版待 SignPath 配置及发版验证，Defender 隔离待 Microsoft 分析。 | Windows | [#41](https://github.com/chanke17/KuroCat/issues/41) / [#25](https://github.com/chanke17/KuroCat/issues/25) |
@@ -86,6 +87,7 @@
 - **迁移到 v1.6.3 基线**：整合全普通皮肤手柄模式、渐变爪套、Windows 手柄识别与比格姿态修复，同时保留 fork 的分体键盘、咕噜音频、原生托盘和 Wayland 输入源修正。
 - **恢复原位跟手拖拽红线**：三端移除 fork 旧有的 `scruffPinchCanvasPoint` 与额外窗口位移，拖拽时保持光标和窗口的初始相对位置；保留经典正面拎起姿态、纯鼠标位移惯性、前臂统一、听歌耳机及喷枪缓存修复。
 - **KDE Wayland 跟踪诊断与输入源修正**：实测确认所谓“被选中显示器”实际是 XWayland 窗口边界；用户无普通鼠标 evdev 权限时，ChatGPT Desktop / TG Repo Manager 等 X11 应用可见，而 Brave / Firefox / Kate / Obsidian / Transducer 和空桌面不可见。Linux 端不再把可访问的 Tartarus 等非鼠标设备误判为全局鼠标源，仅对带 `REL_X + REL_Y` 的 evdev 设备启用内核相对移动；无权限时保留有限 XWayland 回退并显示明确提示。完整原生 Wayland 跟踪仍需加入 `input` 组并重新登录。
+- **Linux 鼠标连接模式热切换**：evdev 键鼠层从启动时一次性枚举改为持续核对 `/dev/input/event*`；蓝牙、USB 与 2.4 GHz 切换时会打开新节点、关闭断开或同名复用的旧节点，并实时重算可用指针源，避免 KuroCat 长期运行后只跟踪启动时连接的模式。
 - **多手柄活动仲裁与键鼠组合模式**：共享手柄黑名单明确排除 VelocityOne Rudder（`10f5:7012`）；Linux 从单设备改为多设备监控，过滤无标准手柄按键的轴类外设，按带死区/迟滞的真实活动切换控制器。三端 Interaction 新增「组合手柄与键盘」复选框：开启后键鼠、手柄及双方输入反馈同时保留，最近活动面接管两只前爪，空闲保持；后脚/尾巴打字仅在组合期间临时禁用，不改写原 Multi-Key Typing 设置。
 - **Linux 无线手柄休眠修正**：通用 evdev 键鼠层不再把任意 `EV_KEY` 设备都长期保留；只订阅至少含一个实际映射键盘键或 `REL_X + REL_Y` 的设备。由此避免 Wolverine 等手柄被键鼠层与手柄层重复打开，并停止键鼠层每 180ms 对手柄执行全按键状态查询。
 - **KDE 虚拟桌面热应用**：Linux 设置的系统页新增「显示于虚拟桌面」，从 KWin 实时读取桌面 UUID 与名称，可选全部或单个桌面；选择立即作用于正在运行的宠物窗口并持久化。普通 X11 桌面提示保留为兼容回退，KDE 下通过一次性窗口脚本处理 XWayland sticky utility 的热切换限制，脚本执行后立即卸载并删除。

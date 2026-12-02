@@ -10,6 +10,8 @@
 #include <functional>
 #include <algorithm>
 #include <chrono>
+#include <cerrno>
+#include <cstddef>
 #include <cstring>
 #include <cstdlib>
 #include <optional>
@@ -23,6 +25,7 @@
 #include <unistd.h>
 #include <poll.h>
 #include <sys/ioctl.h>
+#include <sys/stat.h>
 #include <linux/input.h>
 #include <X11/Xlib.h>
 #include <X11/extensions/XInput2.h>
@@ -660,42 +663,122 @@ private:
     }
 
     void runEvdevLoop() {
+        struct NodeIdentity {
+            dev_t fsDevice = 0;
+            ino_t inode = 0;
+            dev_t inputDevice = 0;
+
+            bool operator==(const NodeIdentity& other) const {
+                return fsDevice == other.fsDevice && inode == other.inode &&
+                       inputDevice == other.inputDevice;
+            }
+        };
         struct EvdevFd {
+            std::string path;
             int fd = -1;
             bool hasRelativePointer = false;
+            NodeIdentity identity;
         };
+
         std::vector<EvdevFd> devices;
-        DIR* dir = opendir("/dev/input");
-        if (dir) {
+        std::unordered_map<std::string, NodeIdentity> rejectedNodes;
+
+        auto identityForPath = [](const std::string& path, NodeIdentity& identity) {
+            struct stat st{};
+            if (stat(path.c_str(), &st) != 0) return false;
+            identity = {st.st_dev, st.st_ino, st.st_rdev};
+            return true;
+        };
+        auto updateAvailability = [&]() {
+            isEvdevActive = !devices.empty();
+            isEvdevPointerActive = std::any_of(devices.begin(), devices.end(),
+                [](const EvdevFd& dev) { return dev.hasRelativePointer; });
+        };
+        auto scanDevices = [&](bool retryRejected) {
+            std::vector<std::pair<std::string, NodeIdentity>> discovered;
+            DIR* dir = opendir("/dev/input");
+            if (!dir) {
+                for (const auto& dev : devices) close(dev.fd);
+                devices.clear();
+                rejectedNodes.clear();
+                updateAvailability();
+                return;
+            }
             struct dirent* ent = nullptr;
             while ((ent = readdir(dir)) != nullptr) {
                 if (std::strncmp(ent->d_name, "event", 5) != 0) continue;
                 std::string path = std::string("/dev/input/") + ent->d_name;
+                NodeIdentity identity;
+                if (identityForPath(path, identity)) discovered.push_back({path, identity});
+            }
+            closedir(dir);
+            std::sort(discovered.begin(), discovered.end(),
+                [](const auto& lhs, const auto& rhs) { return lhs.first < rhs.first; });
+
+            std::unordered_map<std::string, NodeIdentity> present;
+            for (const auto& node : discovered) present.emplace(node.first, node.second);
+
+            devices.erase(std::remove_if(devices.begin(), devices.end(), [&](const EvdevFd& dev) {
+                auto it = present.find(dev.path);
+                if (it != present.end() && it->second == dev.identity) return false;
+                close(dev.fd);
+                return true;
+            }), devices.end());
+
+            for (auto it = rejectedNodes.begin(); it != rejectedNodes.end();) {
+                auto current = present.find(it->first);
+                if (retryRejected || current == present.end() || !(current->second == it->second)) {
+                    it = rejectedNodes.erase(it);
+                } else {
+                    ++it;
+                }
+            }
+
+            for (const auto& node : discovered) {
+                const bool alreadyOpen = std::any_of(devices.begin(), devices.end(),
+                    [&](const EvdevFd& dev) { return dev.path == node.first; });
+                if (alreadyOpen || rejectedNodes.count(node.first)) continue;
+
+                const std::string& path = node.first;
                 int fd = open(path.c_str(), O_RDONLY | O_NONBLOCK);
                 if (fd >= 0) {
                     const bool pointer = hasEvRelativePointer(fd);
                     // EV_KEY also describes gamepad buttons. Retain only devices that
                     // expose an actual mapped keyboard key or a real relative pointer;
                     // the controller subsystem owns gamepads and should be their sole reader.
-                    if (hasMappedKeyboardKey(fd) || pointer) devices.push_back({fd, pointer});
-                    else close(fd);
+                    if (hasMappedKeyboardKey(fd) || pointer) {
+                        devices.push_back({path, fd, pointer, node.second});
+                    } else {
+                        close(fd);
+                        rejectedNodes[path] = node.second;
+                    }
+                } else {
+                    // Avoid reopening every inaccessible node twice per second. Retry
+                    // periodically in case a desktop ACL changes without a reconnect.
+                    rejectedNodes[path] = node.second;
                 }
             }
-            closedir(dir);
-        }
-
-        if (devices.empty()) return;
-        isEvdevActive = true;
-        isEvdevPointerActive = std::any_of(devices.begin(), devices.end(),
-            [](const EvdevFd& dev) { return dev.hasRelativePointer; });
-
-        std::vector<struct pollfd> pfds(devices.size());
-        for (size_t i = 0; i < devices.size(); ++i) pfds[i] = { devices[i].fd, POLLIN, 0 };
+            updateAvailability();
+        };
 
         double lastEvdevSync = -10.0;
+        double nextEvdevScan = 0.0;
+        double nextRejectedRetry = 0.0;
         while (running_) {
-            int ret = poll(pfds.data(), pfds.size(), 25);
             double nowT = nowSeconds();
+            if (nowT >= nextEvdevScan) {
+                const bool retryRejected = nowT >= nextRejectedRetry;
+                scanDevices(retryRejected);
+                nextEvdevScan = nowT + 0.5;
+                if (retryRejected) nextRejectedRetry = nowT + 5.0;
+            }
+
+            std::vector<struct pollfd> pfds(devices.size());
+            for (size_t i = 0; i < devices.size(); ++i) {
+                pfds[i] = {devices[i].fd, POLLIN, 0};
+            }
+            int ret = poll(pfds.data(), pfds.size(), 25);
+            nowT = nowSeconds();
             if (nowT - lastEvdevSync > 0.18) {
                 lastEvdevSync = nowT;
                 std::unordered_set<PhysicalKey> hw;
@@ -732,10 +815,16 @@ private:
             }
             if (ret <= 0) continue;
 
+            std::vector<size_t> disconnected;
             for (size_t i = 0; i < pfds.size(); ++i) {
+                if (pfds[i].revents & (POLLERR | POLLHUP | POLLNVAL)) {
+                    disconnected.push_back(i);
+                    continue;
+                }
                 if (!(pfds[i].revents & POLLIN)) continue;
                 struct input_event ev;
-                while (read(pfds[i].fd, &ev, sizeof(ev)) == (ssize_t)sizeof(ev)) {
+                ssize_t bytesRead = 0;
+                while ((bytesRead = read(pfds[i].fd, &ev, sizeof(ev))) == (ssize_t)sizeof(ev)) {
                     if (ev.type == EV_KEY) {
                         if (ev.value == 2) continue; // ignore kernel auto-repeat
                         bool isDown = (ev.value != 0);
@@ -752,6 +841,20 @@ private:
                         else if (ev.code == REL_Y) evdevRelY_ += (float)ev.value;
                     }
                 }
+                if (bytesRead < 0 && errno != EAGAIN && errno != EWOULDBLOCK) {
+                    disconnected.push_back(i);
+                }
+            }
+
+            if (!disconnected.empty()) {
+                std::sort(disconnected.begin(), disconnected.end());
+                disconnected.erase(std::unique(disconnected.begin(), disconnected.end()), disconnected.end());
+                for (auto it = disconnected.rbegin(); it != disconnected.rend(); ++it) {
+                    close(devices[*it].fd);
+                    devices.erase(devices.begin() + static_cast<std::ptrdiff_t>(*it));
+                }
+                updateAvailability();
+                nextEvdevScan = 0.0;
             }
         }
 
