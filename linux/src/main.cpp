@@ -2315,6 +2315,12 @@ static void chooseSkinFile() {
     }
 }
 
+static GtkWidget* addDeleteButton(GtkWidget* dialog, const char* label) {
+    GtkWidget* button = gtk_dialog_add_button(GTK_DIALOG(dialog), label, GTK_RESPONSE_ACCEPT);
+    gtk_style_context_add_class(gtk_widget_get_style_context(button), GTK_STYLE_CLASS_DESTRUCTIVE_ACTION);
+    return button;
+}
+
 static void confirmDeleteSkin(const std::string& id) {
     const SkinSpec* s = g_app->skins.find(id);
     if (!s) return;
@@ -2323,7 +2329,8 @@ static void confirmDeleteSkin(const std::string& id) {
         T("删除皮肤「%s」？", "Delete skin \"%s\"?", "Удалить скин «%s»?"), s->name.c_str());
     gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dlg), "%s",
         T("会从皮肤文件夹里删除这个文件，删除后需要重新导入。", "The file will be removed from your skins folder. You'll need to import it again to use it.", "Файл будет удалён из папки скинов. Чтобы снова его использовать, придётся импортировать заново."));
-    gtk_dialog_add_buttons(GTK_DIALOG(dlg), T("取消", "Cancel", "Отмена"), GTK_RESPONSE_CANCEL, T("删除", "Delete", "Удалить"), GTK_RESPONSE_ACCEPT, nullptr);
+    gtk_dialog_add_button(GTK_DIALOG(dlg), T("取消", "Cancel", "Отмена"), GTK_RESPONSE_CANCEL);
+    addDeleteButton(dlg, T("删除", "Delete", "Удалить"));
     gtk_window_set_title(GTK_WINDOW(dlg), "KuroCat");
     gtk_window_set_keep_above(GTK_WINDOW(dlg), TRUE);
     int response = gtk_dialog_run(GTK_DIALOG(dlg));
@@ -2346,7 +2353,8 @@ static void confirmDeleteKeyboardSkin(const std::string& id) {
         T("删除键盘皮肤「%s」？", "Delete keyboard skin \"%s\"?", "Удалить скин клавиатуры «%s»?"), kb->name.c_str());
     gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dlg), "%s",
         T("会从键盘皮肤文件夹里删除这个文件，删除后需要重新导入。", "The file will be removed from your keyboard skins folder. You'll need to import it again to use it.", "Файл будет удалён из папки скинов клавиатуры. Чтобы снова его использовать, придётся импортировать заново."));
-    gtk_dialog_add_buttons(GTK_DIALOG(dlg), T("取消", "Cancel", "Отмена"), GTK_RESPONSE_CANCEL, T("删除", "Delete", "Удалить"), GTK_RESPONSE_ACCEPT, nullptr);
+    gtk_dialog_add_button(GTK_DIALOG(dlg), T("取消", "Cancel", "Отмена"), GTK_RESPONSE_CANCEL);
+    addDeleteButton(dlg, T("删除", "Delete", "Удалить"));
     gtk_window_set_title(GTK_WINDOW(dlg), "KuroCat");
     gtk_window_set_keep_above(GTK_WINDOW(dlg), TRUE);
     int response = gtk_dialog_run(GTK_DIALOG(dlg));
@@ -2398,8 +2406,7 @@ static void confirmBatchDeleteSkins() {
         (GtkDialogFlags)(GTK_DIALOG_MODAL | GTK_DIALOG_DESTROY_WITH_PARENT),
         T("关闭", "Close", "Закрыть"), GTK_RESPONSE_CANCEL,
         nullptr);
-    GtkWidget* delBtn = gtk_dialog_add_button(GTK_DIALOG(dlg), T("删除选中 (0)", "Delete (0)", "Удалить (0)"), GTK_RESPONSE_ACCEPT);
-    gtk_style_context_add_class(gtk_widget_get_style_context(delBtn), "kuro-danger");
+    GtkWidget* delBtn = addDeleteButton(dlg, T("删除选中 (0)", "Delete (0)", "Удалить (0)"));
     gtk_widget_set_sensitive(delBtn, FALSE);
     gtk_window_set_default_size(GTK_WINDOW(dlg), 440, 440);
 
@@ -2539,8 +2546,8 @@ static void confirmBatchDeleteSkins() {
         T("对应的 .kurocat 文件会从皮肤目录删除，删除后需要重新导入。",
           "The .kurocat files will be removed from your skins folder.",
           "Файлы .kurocat будут удалены из папки скинов."));
-    gtk_dialog_add_buttons(GTK_DIALOG(cf), T("取消", "Cancel", "Отмена"), GTK_RESPONSE_CANCEL,
-                           T("确认删除", "Delete", "Удалить"), GTK_RESPONSE_ACCEPT, nullptr);
+    gtk_dialog_add_button(GTK_DIALOG(cf), T("取消", "Cancel", "Отмена"), GTK_RESPONSE_CANCEL);
+    addDeleteButton(cf, T("确认删除", "Delete", "Удалить"));
     int ok = gtk_dialog_run(GTK_DIALOG(cf));
     gtk_widget_destroy(cf);
     if (ok != GTK_RESPONSE_ACCEPT) return;
@@ -2783,7 +2790,6 @@ static void showSettingsWindow() {
     auto tr = [&](const char* zh, const char* eng, const char* ru) -> const char* { return kuro_i18n::pick(lang, zh, eng, ru); };
 
     GtkWidget* win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_widget_set_name(win, "kuro-settings-win");
     gtk_window_set_title(GTK_WINDOW(win), tr("KuroCat 设置", "KuroCat Settings", "Настройки KuroCat"));
     int defW = 524, defH = 516;
     GdkRectangle wa = { 0, 0, 1280, 800 };
@@ -2799,38 +2805,6 @@ static void showSettingsWindow() {
     gtk_window_set_default_size(GTK_WINDOW(win), defW, defH);
     gtk_window_move(GTK_WINDOW(win), wa.x + std::max(0, (wa.width - defW) / 2), wa.y + std::max(12, (wa.height - defH) / 2));
     app.settingsWindow = win;
-
-    // Scoped Pure-White Minimal Operate CSS (matches macOS & Windows 1:1, never affects transparent pet window)
-    static bool cssInstalled = false;
-    if (!cssInstalled) {
-        cssInstalled = true;
-        GtkCssProvider* css = gtk_css_provider_new();
-        const char* kSettingsCss =
-            "#kuro-settings-win { background-color: #ffffff; color: #131316; }\n"
-            "#kuro-settings-win .kuro-title { font-size: 16px; font-weight: 600; color: #131316; }\n"
-            "#kuro-settings-win .kuro-sub { font-size: 11px; color: #6e6e73; }\n"
-            "#kuro-settings-win .kuro-ver { background: #f4f4f6; color: #6e6e73; border-radius: 6px; padding: 2px 8px; font-size: 11px; }\n"
-            "#kuro-settings-win stackswitcher { background: #f4f4f6; border-radius: 9px; padding: 3px; }\n"
-            "#kuro-settings-win stackswitcher button { background: transparent; border: none; box-shadow: none; color: #6e6e73; border-radius: 6px; padding: 5px 12px; font-weight: 500; }\n"
-            "#kuro-settings-win stackswitcher button:checked { background: #ffffff; color: #131316; border: 1px solid #e6e6eb; box-shadow: 0 1px 2px rgba(0,0,0,0.06); font-weight: 600; }\n"
-            "#kuro-settings-win .kuro-card { background: #ffffff; border: 1px solid #e6e6eb; border-radius: 10px; padding: 12px 14px; }\n"
-            "#kuro-settings-win .kuro-qr-frame { background: #ffffff; border: 1px solid #e6e6eb; border-radius: 12px; padding: 6px; }\n"
-            "#kuro-settings-win expander { color: #131316; font-weight: 600; }\n"
-            "#kuro-settings-win button { background: #ffffff; border: 1px solid #e6e6eb; border-radius: 7px; color: #131316; padding: 4px 10px; box-shadow: none; }\n"
-            "#kuro-settings-win button:hover { background: #f4f4f6; }\n"
-            "#kuro-settings-win button.kuro-primary { background: #18181b; border-color: #18181b; color: #ffffff; font-weight: 500; }\n"
-            "#kuro-settings-win button.kuro-primary:hover { background: #323237; }\n"
-            "#kuro-settings-win button.kuro-danger { background: #ffffff; border-color: rgba(220,38,38,0.35); color: #dc2626; }\n"
-            "#kuro-settings-win button.kuro-danger:hover { background: #fef2f2; }\n"
-            "#kuro-settings-win button.kuro-swatch { min-width: 22px; min-height: 22px; padding: 0; border-radius: 999px; border: 1px solid transparent; background: transparent; box-shadow: none; }\n"
-            "#kuro-settings-win button.kuro-swatch:hover { background: rgba(0,0,0,0.06); }\n"
-            "#kuro-settings-win separator { background-color: #f0f0f3; min-height: 1px; }\n";
-        gtk_css_provider_load_from_data(css, kSettingsCss, -1, nullptr);
-        if (GdkScreen* scr = gdk_screen_get_default()) {
-            gtk_style_context_add_provider_for_screen(scr, GTK_STYLE_PROVIDER(css), GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-        }
-        g_object_unref(css);
-    }
 
     g_signal_connect(win, "destroy", G_CALLBACK(+[](GtkWidget*, gpointer) {
         g_app->settingsWindow = nullptr;
@@ -2865,11 +2839,11 @@ static void showSettingsWindow() {
     GtkWidget* headerLeft = gtk_box_new(GTK_ORIENTATION_VERTICAL, 2);
     GtkWidget* titleLbl = gtk_label_new(tr("KuroCat 设置", "KuroCat Settings", "Настройки KuroCat"));
     gtk_widget_set_halign(titleLbl, GTK_ALIGN_START);
-    gtk_style_context_add_class(gtk_widget_get_style_context(titleLbl), "kuro-title");
+    gtk_style_context_add_class(gtk_widget_get_style_context(titleLbl), GTK_STYLE_CLASS_TITLE);
     GtkWidget* subLbl = gtk_label_new("");
     gtk_widget_set_halign(subLbl, GTK_ALIGN_START);
     gtk_label_set_ellipsize(GTK_LABEL(subLbl), PANGO_ELLIPSIZE_END);
-    gtk_style_context_add_class(gtk_widget_get_style_context(subLbl), "kuro-sub");
+    gtk_style_context_add_class(gtk_widget_get_style_context(subLbl), GTK_STYLE_CLASS_DIM_LABEL);
     app.setHeaderSubLabel = subLbl;
     gtk_box_pack_start(GTK_BOX(headerLeft), titleLbl, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(headerLeft), subLbl, FALSE, FALSE, 0);
@@ -2878,7 +2852,7 @@ static void showSettingsWindow() {
     std::string verStr = std::string("v") + APP_VERSION;
     GtkWidget* verLbl = gtk_label_new(verStr.c_str());
     gtk_widget_set_valign(verLbl, GTK_ALIGN_START);
-    gtk_style_context_add_class(gtk_widget_get_style_context(verLbl), "kuro-ver");
+    gtk_style_context_add_class(gtk_widget_get_style_context(verLbl), GTK_STYLE_CLASS_DIM_LABEL);
     gtk_box_pack_end(GTK_BOX(headerRow), verLbl, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(outer), headerRow, FALSE, FALSE, 0);
 
@@ -2894,7 +2868,6 @@ static void showSettingsWindow() {
     auto makeTabGrid = [&](const char* name, const char* title) -> GtkWidget* {
         GtkWidget* wrap = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
         GtkWidget* grid = gtk_grid_new();
-        gtk_style_context_add_class(gtk_widget_get_style_context(grid), "kuro-card");
         gtk_grid_set_row_spacing(GTK_GRID(grid), 8);
         gtk_grid_set_column_spacing(GTK_GRID(grid), 10);
         gtk_box_pack_start(GTK_BOX(wrap), grid, FALSE, FALSE, 0);
@@ -2941,7 +2914,7 @@ static void showSettingsWindow() {
         gtk_grid_attach(GTK_GRID(g), app.setCoatCombo, 1, r, 1, 1);
         GtkWidget* skinActions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 4);
         app.setDeleteSkinBtn = gtk_button_new_with_label(tr("删除", "Delete", "Удалить"));
-        gtk_style_context_add_class(gtk_widget_get_style_context(app.setDeleteSkinBtn), "kuro-danger");
+        gtk_style_context_add_class(gtk_widget_get_style_context(app.setDeleteSkinBtn), GTK_STYLE_CLASS_DESTRUCTIVE_ACTION);
         g_signal_connect(app.setDeleteSkinBtn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer) {
             if (!g_app->settings.customSkin.empty()) confirmDeleteSkin(g_app->settings.customSkin);
         }), nullptr);
@@ -2998,7 +2971,7 @@ static void showSettingsWindow() {
         GtkWidget* kbBtn = gtk_button_new_with_label(tr("导入", "Import", "Импорт"));
         g_signal_connect(kbBtn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer) { chooseKeyboardSkinFile(); }), nullptr);
         app.setDeleteKbBtn = gtk_button_new_with_label(tr("删除", "Delete", "Удалить"));
-        gtk_style_context_add_class(gtk_widget_get_style_context(app.setDeleteKbBtn), "kuro-danger");
+        gtk_style_context_add_class(gtk_widget_get_style_context(app.setDeleteKbBtn), GTK_STYLE_CLASS_DESTRUCTIVE_ACTION);
         g_signal_connect(app.setDeleteKbBtn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer) {
             if (!g_app->settings.customKeyboard.empty()) confirmDeleteKeyboardSkin(g_app->settings.customKeyboard);
         }), nullptr);
@@ -3058,7 +3031,6 @@ static void showSettingsWindow() {
         for (int i = 0; i < kuro_outline::kPresetCount; ++i) {
             GtkWidget* btn = gtk_button_new();
             gtk_button_set_relief(GTK_BUTTON(btn), GTK_RELIEF_NONE);
-            gtk_style_context_add_class(gtk_widget_get_style_context(btn), "kuro-swatch");
             gtk_widget_set_size_request(btn, 22, 22);
             const auto& pr = kuro_outline::kPresets[i];
             std::string tip = std::string(tr(pr.zh, pr.en, pr.ru)) + " (" + pr.hex + ")";
@@ -3076,9 +3048,13 @@ static void showSettingsWindow() {
                 const double box = (double)std::min(ww, hh);
                 const double alpha = gtk_widget_is_sensitive(w) ? 1.0 : 0.35;
                 const bool selected = (kuro_outline::presetIndex(g_app->settings.outlineColor) == idx);
+                // Only the sample itself has a fixed color. Follow the theme for both rings.
+                GtkStyleContext* style = gtk_widget_get_style_context(w);
+                GdkRGBA ink;
+                gtk_style_context_get_color(style, gtk_widget_get_state_flags(w), &ink);
                 constexpr double kPi2 = 6.28318530717958647692;
                 if (selected) {
-                    cairo_set_source_rgba(cr, 0.075, 0.075, 0.086, alpha);
+                    gdk_cairo_set_source_rgba(cr, &ink);
                     cairo_set_line_width(cr, 1.6);
                     cairo_arc(cr, cx, cy, box * 0.5 - 1.2, 0.0, kPi2);
                     cairo_stroke(cr);
@@ -3088,7 +3064,8 @@ static void showSettingsWindow() {
                 cairo_set_source_rgba(cr, c.r / 255.0, c.g / 255.0, c.b / 255.0, alpha);
                 cairo_arc(cr, cx, cy, rad, 0.0, kPi2);
                 cairo_fill(cr);
-                cairo_set_source_rgba(cr, 0.0, 0.0, 0.0, 0.24 * alpha);
+                ink.alpha *= 0.35;
+                gdk_cairo_set_source_rgba(cr, &ink);
                 cairo_set_line_width(cr, 0.85);
                 cairo_arc(cr, cx, cy, rad - 0.4, 0.0, kPi2);
                 cairo_stroke(cr);
@@ -3297,11 +3274,10 @@ static void showSettingsWindow() {
         gtk_grid_attach(GTK_GRID(g), app.setKeySoundVolume, 1, r++, 2, 1);
     }
 
-    // Tab 1: Interaction & System (Core card + Progressive Disclosure Details card)
+    // Interaction & System
     {
         GtkWidget* tab1Wrap = gtk_box_new(GTK_ORIENTATION_VERTICAL, 10);
         GtkWidget* g = gtk_grid_new();
-        gtk_style_context_add_class(gtk_widget_get_style_context(g), "kuro-card");
         gtk_grid_set_row_spacing(GTK_GRID(g), 8);
         gtk_grid_set_column_spacing(GTK_GRID(g), 10);
         gtk_box_pack_start(GTK_BOX(tab1Wrap), g, FALSE, FALSE, 0);
@@ -3479,9 +3455,7 @@ static void showSettingsWindow() {
         }), nullptr);
         gtk_grid_attach(GTK_GRID(g), plugSetBtn, 2, r++, 1, 1);
 
-        // Progressive Disclosure Card: Animation, Game & Bubble Details
-        GtkWidget* detailCard = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
-        gtk_style_context_add_class(gtk_widget_get_style_context(detailCard), "kuro-card");
+        // Animation, Game & Bubble Details
         GtkWidget* expander = gtk_expander_new(tr(
             "高级动作、游戏与气泡微调（字号 / 握鼠标 / 瞌睡 / 锁视）",
             "Advanced Animation, Game & Bubble Details (Size / Mouse / Sleep / Gaze)",
@@ -3651,8 +3625,7 @@ static void showSettingsWindow() {
                 gtk_window_resize(GTK_WINDOW(g_app->settingsWindow), cw, 1);
             }
         }), nullptr);
-        gtk_box_pack_start(GTK_BOX(detailCard), expander, FALSE, FALSE, 0);
-        gtk_box_pack_start(GTK_BOX(tab1Wrap), detailCard, FALSE, FALSE, 0);
+        gtk_box_pack_start(GTK_BOX(tab1Wrap), expander, FALSE, FALSE, 0);
         gtk_stack_add_titled(GTK_STACK(stack), tab1Wrap, "interaction", tr("互动与系统", "Interaction", "Поведение"));
     }
 
@@ -3759,12 +3732,10 @@ static void showSettingsWindow() {
 
     // Support Author (Embedded WeChat Reward QR, zero external files)
     {
-        GtkWidget* tab2Wrap = gtk_box_new(GTK_ORIENTATION_VERTICAL, 0);
         GtkWidget* card = gtk_box_new(GTK_ORIENTATION_VERTICAL, 8);
-        gtk_style_context_add_class(gtk_widget_get_style_context(card), "kuro-card");
 
         GtkWidget* heading = gtk_label_new(tr("感谢喜欢 KuroCat 🐾", "Thank you for loving KuroCat 🐾", "Спасибо за любовь к KuroCat 🐾"));
-        gtk_style_context_add_class(gtk_widget_get_style_context(heading), "kuro-title");
+        gtk_style_context_add_class(gtk_widget_get_style_context(heading), GTK_STYLE_CLASS_TITLE);
         gtk_box_pack_start(GTK_BOX(card), heading, FALSE, FALSE, 2);
 
         GtkWidget* note = gtk_label_new(tr(
@@ -3775,29 +3746,24 @@ static void showSettingsWindow() {
         gtk_label_set_line_wrap(GTK_LABEL(note), TRUE);
         gtk_label_set_justify(GTK_LABEL(note), GTK_JUSTIFY_CENTER);
         gtk_label_set_max_width_chars(GTK_LABEL(note), 56);
-        gtk_style_context_add_class(gtk_widget_get_style_context(note), "kuro-sub");
+        gtk_style_context_add_class(gtk_widget_get_style_context(note), GTK_STYLE_CLASS_DIM_LABEL);
         gtk_box_pack_start(GTK_BOX(card), note, FALSE, FALSE, 0);
 
-        GtkWidget* qrHolder = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 0);
-        gtk_widget_set_halign(qrHolder, GTK_ALIGN_CENTER);
-        gtk_style_context_add_class(gtk_widget_get_style_context(qrHolder), "kuro-qr-frame");
         if (GdkPixbuf* pb = loadRewardQrPixbuf(224, 243)) {
             GtkWidget* img = gtk_image_new_from_pixbuf(pb);
             g_object_unref(pb);
-            gtk_box_pack_start(GTK_BOX(qrHolder), img, FALSE, FALSE, 0);
+            gtk_box_pack_start(GTK_BOX(card), img, FALSE, FALSE, 4);
         }
-        gtk_box_pack_start(GTK_BOX(card), qrHolder, FALSE, FALSE, 4);
 
         GtkWidget* cap = gtk_label_new(tr(
             "打开微信扫一扫赞赏 · 也欢迎去 GitHub 点颗 ⭐ Star",
             "Scan with WeChat · Stars on GitHub are warmly appreciated ⭐",
             "Сканируйте в WeChat · Будем рады звёздочке на GitHub ⭐"
         ));
-        gtk_style_context_add_class(gtk_widget_get_style_context(cap), "kuro-sub");
+        gtk_style_context_add_class(gtk_widget_get_style_context(cap), GTK_STYLE_CLASS_DIM_LABEL);
         gtk_box_pack_start(GTK_BOX(card), cap, FALSE, FALSE, 0);
 
-        gtk_box_pack_start(GTK_BOX(tab2Wrap), card, FALSE, FALSE, 0);
-        gtk_stack_add_titled(GTK_STACK(stack), tab2Wrap, "support", tr("赞赏作者", "Support", "Поддержать"));
+        gtk_stack_add_titled(GTK_STACK(stack), card, "support", tr("赞赏作者", "Support", "Поддержать"));
     }
 
     // Bottom Clean Action Bar (Website, Workshop, GitHub, Skins Dir + Import Skin…)
@@ -3830,7 +3796,7 @@ static void showSettingsWindow() {
     gtk_box_pack_start(GTK_BOX(footerRow), skinsDirBtn, FALSE, FALSE, 0);
 
     GtkWidget* importBtn = gtk_button_new_with_label(tr("导入皮肤…", "Import Skin…", "Импорт скина…"));
-    gtk_style_context_add_class(gtk_widget_get_style_context(importBtn), "kuro-primary");
+    gtk_style_context_add_class(gtk_widget_get_style_context(importBtn), GTK_STYLE_CLASS_SUGGESTED_ACTION);
     g_signal_connect(importBtn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer) { chooseSkinFile(); }), nullptr);
     gtk_box_pack_end(GTK_BOX(footerRow), importBtn, FALSE, FALSE, 0);
     gtk_box_pack_start(GTK_BOX(outer), footerRow, FALSE, FALSE, 0);
@@ -3936,8 +3902,7 @@ static void onPluginDeleteClicked(GtkButton* b, gpointer) {
         "%s", heading.c_str());
     gtk_message_dialog_format_secondary_text(GTK_MESSAGE_DIALOG(dlg), "%s", body);
     gtk_dialog_add_button(GTK_DIALOG(dlg), tr("取消", "Cancel", "Отмена"), GTK_RESPONSE_CANCEL);
-    GtkWidget* delBtn = gtk_dialog_add_button(GTK_DIALOG(dlg), tr("🗑 删除", "🗑 Delete", "🗑 Удалить"), GTK_RESPONSE_ACCEPT);
-    gtk_style_context_add_class(gtk_widget_get_style_context(delBtn), "kuro-danger");
+    addDeleteButton(dlg, tr("🗑 删除", "🗑 Delete", "🗑 Удалить"));
     gtk_dialog_set_default_response(GTK_DIALOG(dlg), GTK_RESPONSE_CANCEL);
     gint resp = gtk_dialog_run(GTK_DIALOG(dlg));
     gtk_widget_destroy(dlg);
@@ -4099,7 +4064,7 @@ static void rebuildDetail() {
         gtk_widget_set_margin_top(emptyBox, 64);
 
         GtkWidget* title = gtk_label_new(tr("暂未安装任何插件", "No Plugins Installed Yet", "Плагины не установлены"));
-        gtk_style_context_add_class(gtk_widget_get_style_context(title), "kuro-title");
+        gtk_style_context_add_class(gtk_widget_get_style_context(title), GTK_STYLE_CLASS_TITLE);
         gtk_box_pack_start(GTK_BOX(emptyBox), title, FALSE, FALSE, 0);
 
         GtkWidget* sub = gtk_label_new(tr(
@@ -4109,13 +4074,13 @@ static void rebuildDetail() {
         gtk_label_set_line_wrap(GTK_LABEL(sub), TRUE);
         gtk_label_set_justify(GTK_LABEL(sub), GTK_JUSTIFY_CENTER);
         gtk_label_set_max_width_chars(GTK_LABEL(sub), 44);
-        gtk_style_context_add_class(gtk_widget_get_style_context(sub), "kuro-sub");
+        gtk_style_context_add_class(gtk_widget_get_style_context(sub), GTK_STYLE_CLASS_DIM_LABEL);
         gtk_box_pack_start(GTK_BOX(emptyBox), sub, FALSE, FALSE, 0);
 
         GtkWidget* btnRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
         gtk_widget_set_halign(btnRow, GTK_ALIGN_CENTER);
         GtkWidget* impBtn = gtk_button_new_with_label(tr("导入插件…", "Import Plugin…", "Импорт…"));
-        gtk_style_context_add_class(gtk_widget_get_style_context(impBtn), "kuro-primary");
+        gtk_style_context_add_class(gtk_widget_get_style_context(impBtn), GTK_STYLE_CLASS_SUGGESTED_ACTION);
         g_signal_connect(impBtn, "clicked", G_CALLBACK(+[](GtkButton*, gpointer) { choosePluginFile(); }), nullptr);
         gtk_box_pack_start(GTK_BOX(btnRow), impBtn, FALSE, FALSE, 0);
 
@@ -4139,13 +4104,13 @@ static void rebuildDetail() {
     GtkWidget* headRow = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 8);
     GtkWidget* nameLbl = gtk_label_new(pName.c_str());
     gtk_widget_set_halign(nameLbl, GTK_ALIGN_START);
-    gtk_style_context_add_class(gtk_widget_get_style_context(nameLbl), "kuro-title");
+    gtk_style_context_add_class(gtk_widget_get_style_context(nameLbl), GTK_STYLE_CLASS_TITLE);
     gtk_box_pack_start(GTK_BOX(headRow), nameLbl, FALSE, FALSE, 0);
 
     if (!inst->spec.manifest.version.empty()) {
         std::string ver = "v" + inst->spec.manifest.version;
         GtkWidget* verLbl = gtk_label_new(ver.c_str());
-        gtk_style_context_add_class(gtk_widget_get_style_context(verLbl), "kuro-ver");
+        gtk_style_context_add_class(gtk_widget_get_style_context(verLbl), GTK_STYLE_CLASS_DIM_LABEL);
         gtk_box_pack_start(GTK_BOX(headRow), verLbl, FALSE, FALSE, 0);
     }
     gtk_box_pack_start(GTK_BOX(g_st.detailBox), headRow, FALSE, FALSE, 0);
@@ -4155,7 +4120,7 @@ static void rebuildDetail() {
         gtk_widget_set_halign(descLbl, GTK_ALIGN_START);
         gtk_label_set_xalign(GTK_LABEL(descLbl), 0.0f);
         gtk_label_set_line_wrap(GTK_LABEL(descLbl), TRUE);
-        gtk_style_context_add_class(gtk_widget_get_style_context(descLbl), "kuro-sub");
+        gtk_style_context_add_class(gtk_widget_get_style_context(descLbl), GTK_STYLE_CLASS_DIM_LABEL);
         gtk_box_pack_start(GTK_BOX(g_st.detailBox), descLbl, FALSE, FALSE, 0);
     }
 
@@ -4172,7 +4137,7 @@ static void rebuildDetail() {
     gtk_box_pack_start(GTK_BOX(actRow), rstBtn, FALSE, FALSE, 0);
 
     GtkWidget* delBtn = gtk_button_new_with_label(tr("删除", "Delete", "Удалить"));
-    gtk_style_context_add_class(gtk_widget_get_style_context(delBtn), "kuro-danger");
+    gtk_style_context_add_class(gtk_widget_get_style_context(delBtn), GTK_STYLE_CLASS_DESTRUCTIVE_ACTION);
     g_object_set_data_full(G_OBJECT(delBtn), "plugin-id", g_strdup(pid.c_str()), g_free);
     g_signal_connect(delBtn, "clicked", G_CALLBACK(onPluginDeleteClicked), nullptr);
     gtk_box_pack_start(GTK_BOX(actRow), delBtn, FALSE, FALSE, 0);
@@ -4189,7 +4154,7 @@ static void rebuildDetail() {
     if (visible.empty()) {
         GtkWidget* noCfg = gtk_label_new(tr("此插件暂无可调参数。", "This plugin has no configurable settings.", "У этого плагина нет настроек."));
         gtk_widget_set_halign(noCfg, GTK_ALIGN_START);
-        gtk_style_context_add_class(gtk_widget_get_style_context(noCfg), "kuro-sub");
+        gtk_style_context_add_class(gtk_widget_get_style_context(noCfg), GTK_STYLE_CLASS_DIM_LABEL);
         gtk_box_pack_start(GTK_BOX(g_st.detailBox), noCfg, FALSE, FALSE, 8);
     } else {
         GtkWidget* grid = gtk_grid_new();
@@ -4361,7 +4326,6 @@ static void showPluginSettingsWindow() {
     };
 
     GtkWidget* win = gtk_window_new(GTK_WINDOW_TOPLEVEL);
-    gtk_widget_set_name(win, "kuro-settings-win");
     gtk_window_set_title(GTK_WINDOW(win), tr("插件设置与管理", "Plugin Settings", "Настройки плагинов"));
     gtk_window_set_default_size(GTK_WINDOW(win), 660, 440);
     app.pluginSettingsWindow = win;
@@ -4382,7 +4346,7 @@ static void showPluginSettingsWindow() {
         "Select a plugin to customize settings live (auto-saved); drag .kuroplugin files onto KuroCat to install.",
         "Выберите плагин слева для настройки; перетащите .kuroplugin на кота для установки."));
     gtk_widget_set_halign(hint, GTK_ALIGN_START);
-    gtk_style_context_add_class(gtk_widget_get_style_context(hint), "kuro-sub");
+    gtk_style_context_add_class(gtk_widget_get_style_context(hint), GTK_STYLE_CLASS_DIM_LABEL);
     gtk_box_pack_start(GTK_BOX(outer), hint, FALSE, FALSE, 0);
 
     GtkWidget* split = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 12);
@@ -5485,11 +5449,6 @@ static void showGamepadPrompt(LinuxApp& app,int recommendation) {
     gtk_window_set_focus_on_map(GTK_WINDOW(prompt),false);
     gtk_window_set_resizable(GTK_WINDOW(prompt),false);
     gtk_window_set_default_size(GTK_WINDOW(prompt),450,-1);
-    auto* white = gtk_css_provider_new();
-    gtk_css_provider_load_from_data(white,"dialog { background-color: #fff; color: #262730; }",-1,nullptr);
-    gtk_style_context_add_provider(gtk_widget_get_style_context(prompt),GTK_STYLE_PROVIDER(white),
-                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
-    g_object_unref(white);
     auto* box = gtk_dialog_get_content_area(GTK_DIALOG(prompt));
     gtk_container_set_border_width(GTK_CONTAINER(box),16);
     gtk_box_set_spacing(GTK_BOX(box),10);
