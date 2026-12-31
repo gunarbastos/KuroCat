@@ -2778,6 +2778,20 @@ static void applyComparison(LinuxApp& app, ImplementationComparison next) {
     refreshSettingsWindow(app);
 }
 
+static GtkWidget* newTextCombo() {
+    // GTK's menu puts the active row under the pointer and can select it on release.
+    // Use the native list popup beside the field, keeping theme colors and drag selection.
+    static GtkCssProvider* const listPopup = [] {
+        GtkCssProvider* css = gtk_css_provider_new();
+        gtk_css_provider_load_from_data(css, "combobox { -GtkComboBox-appears-as-list: true; }", -1, nullptr);
+        return css;
+    }();
+    GtkWidget* combo = gtk_combo_box_text_new();
+    gtk_style_context_add_provider(gtk_widget_get_style_context(combo), GTK_STYLE_PROVIDER(listPopup),
+                                   GTK_STYLE_PROVIDER_PRIORITY_APPLICATION);
+    return combo;
+}
+
 static void showSettingsWindow() {
     LinuxApp& app = *g_app;
     if (app.settingsWindow) {
@@ -2887,7 +2901,7 @@ static void showSettingsWindow() {
 
         // 1. Cat Skin + Delete + Batch Manage
         gtk_grid_attach(GTK_GRID(g), leftLabel(tr("猫咪皮肤", "Cat Skin", "Скин кота")), 0, r, 1, 1);
-        app.setCoatCombo = gtk_combo_box_text_new();
+        app.setCoatCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setCoatCombo, TRUE);
         g_signal_connect(app.setCoatCombo, "changed", G_CALLBACK(+[](GtkComboBox* cb, gpointer) {
             if (g_app->settingsUpdating) return;
@@ -2928,7 +2942,7 @@ static void showSettingsWindow() {
 
         // 2. Eye Color
         gtk_grid_attach(GTK_GRID(g), leftLabel(tr("瞳色", "Eye Color", "Глаза")), 0, r, 1, 1);
-        app.setEyeCombo = gtk_combo_box_text_new();
+        app.setEyeCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setEyeCombo, TRUE);
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setEyeCombo), tr("经典荧光黄绿", "Neon Chartreuse", "Неоновый шартрёз"));
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setEyeCombo), tr("暹罗宝石蓝", "Siamese Ice Blue", "Сиамский ледяной голубой"));
@@ -2950,7 +2964,7 @@ static void showSettingsWindow() {
 
         // 3. Keyboard + Import + Delete
         gtk_grid_attach(GTK_GRID(g), leftLabel(tr("键盘配色", "Keyboard", "Клавиатура")), 0, r, 1, 1);
-        app.setKbCombo = gtk_combo_box_text_new();
+        app.setKbCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setKbCombo, TRUE);
         g_signal_connect(app.setKbCombo, "changed", G_CALLBACK(+[](GtkComboBox* cb, gpointer) {
             if (g_app->settingsUpdating) return;
@@ -2991,7 +3005,7 @@ static void showSettingsWindow() {
             if (g_app->drawArea) gtk_widget_queue_draw(g_app->drawArea);
         }), nullptr);
         gtk_grid_attach(GTK_GRID(g), app.setMarqueeChk, 0, r, 1, 1);
-        app.setMarqueeModeCombo = gtk_combo_box_text_new();
+        app.setMarqueeModeCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setMarqueeModeCombo, TRUE);
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setMarqueeModeCombo), tr("循环播放全部（自动轮换）", "Cycle All (Auto-Rotate)", "Все по кругу (автосмена)"));
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setMarqueeModeCombo), tr("单向扫描（左 → 右）", "Single Sweep (L → R)", "Одна волна (слева направо)"));
@@ -3211,7 +3225,7 @@ static void showSettingsWindow() {
 
         // 7. Key Sound
         gtk_grid_attach(GTK_GRID(g), leftLabel(tr("键盘音效", "Key Sound", "Звук клавиш")), 0, r, 1, 1);
-        app.setKeySoundCombo = gtk_combo_box_text_new();
+        app.setKeySoundCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setKeySoundCombo, TRUE);
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setKeySoundCombo), tr("关闭", "Off", "Выкл."));
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setKeySoundCombo), tr("红轴（线性 · 沉稳）", "Linear (Red Switch)", "Линейные (красные)"));
@@ -3233,7 +3247,7 @@ static void showSettingsWindow() {
 
         // 8. Cat Purring + Unified Sound Volume Slider
         gtk_grid_attach(GTK_GRID(g), leftLabel(tr("呼噜声", "Cat Purring", "Мурлыканье")), 0, r, 1, 1);
-        app.setPurrCombo = gtk_combo_box_text_new();
+        app.setPurrCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setPurrCombo, TRUE);
         g_signal_connect(app.setPurrCombo, "changed", G_CALLBACK(+[](GtkComboBox* cb, gpointer) {
             if (g_app->settingsUpdating) return;
@@ -3363,7 +3377,7 @@ static void showSettingsWindow() {
 
         // Core Row 3: Gamepad
         gtk_grid_attach(GTK_GRID(g), leftLabel(tr("手柄模式", "Gamepad", "Геймпад")), 0, r, 1, 1);
-        app.setGamepadCombo = gtk_combo_box_text_new();
+        app.setGamepadCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setGamepadCombo, TRUE);
         for (const auto* name : {tr("自动询问", "Ask Automatically", "Спрашивать при подключении"), "Xbox", "PlayStation", "Nintendo Switch", tr("关闭手柄模式", "Off", "Выключено")})
             gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setGamepadCombo), name);
@@ -3379,7 +3393,7 @@ static void showSettingsWindow() {
 
         // Core Row 4: Tablet
         gtk_grid_attach(GTK_GRID(g), leftLabel(tr("数位板与触控笔", "Tablet & Stylus", "Планшет")), 0, r, 1, 1);
-        app.setTabletCombo = gtk_combo_box_text_new();
+        app.setTabletCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setTabletCombo, TRUE);
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setTabletCombo), tr("自动检测", "Auto-Detect", "Автоопределение"));
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setTabletCombo), tr("始终显示数位板", "Always Show Tablet", "Всегда планшет"));
@@ -3397,7 +3411,7 @@ static void showSettingsWindow() {
 
         // Core Row 5: OBS Capture + Hide Desktop
         gtk_grid_attach(GTK_GRID(g), leftLabel(tr("OBS 直播模式", "OBS Capture", "Захват в OBS")), 0, r, 1, 1);
-        app.setObsCombo = gtk_combo_box_text_new();
+        app.setObsCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setObsCombo, TRUE);
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setObsCombo), tr("关闭（正常悬浮）", "Off (Normal Overlay)", "Выкл. (обычное окно поверх)"));
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setObsCombo), tr("OBS 透明窗口捕获", "OBS Transparent Window", "OBS: прозрачное окно"));
@@ -3425,7 +3439,7 @@ static void showSettingsWindow() {
 
         // Core Row 7: Language + Plugin Settings button
         gtk_grid_attach(GTK_GRID(g), leftLabel(tr("语言 / Language", "Language", "Язык")), 0, r, 1, 1);
-        app.setLangCombo = gtk_combo_box_text_new();
+        app.setLangCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setLangCombo, TRUE);
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setLangCombo), "简体中文");
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setLangCombo), "English");
@@ -3526,7 +3540,7 @@ static void showSettingsWindow() {
         attachPair(dg, dr, app.setLegendsChk, app.setSkinSwapChk);
 
         gtk_grid_attach(GTK_GRID(dg), leftLabel(tr("多键打字方式", "Multi-Key Typing", "Многоклавишный")), 0, dr, 1, 1);
-        app.setTypingLimbCombo = gtk_combo_box_text_new();
+        app.setTypingLimbCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setTypingLimbCombo, TRUE);
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setTypingLimbCombo), tr("后脚 + 尾巴（3键后脚 / 4键尾巴）", "Hind Foot + Tail (3-Key / 4-Key)", "Задняя лапа + хвост (3 / 4)"));
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setTypingLimbCombo), tr("仅后脚打字（关闭尾巴打字）", "Hind Foot Only (No Tail)", "Только задняя лапа"));
@@ -3545,7 +3559,7 @@ static void showSettingsWindow() {
 
         // Mouse Hold Mode (Auto / Always / Never)
         gtk_grid_attach(GTK_GRID(dg), leftLabel(tr("握鼠标方式", "Mouse Hold", "Хват мыши")), 0, dr, 1, 1);
-        app.setMouseHoldCombo = gtk_combo_box_text_new();
+        app.setMouseHoldCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setMouseHoldCombo, TRUE);
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setMouseHoldCombo), tr("自动切换（默认）", "Auto (Default)", "Авто (по умолчанию)"));
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setMouseHoldCombo), tr("始终握鼠标", "Always Hold Mouse", "Всегда держать мышь"));
@@ -3563,7 +3577,7 @@ static void showSettingsWindow() {
 
         // Sleep Delay Mode (45s / 3m / 5m / Never)
         gtk_grid_attach(GTK_GRID(dg), leftLabel(tr("自动瞌睡延迟", "Sleep Delay", "Задержка сна")), 0, dr, 1, 1);
-        app.setSleepDelayCombo = gtk_combo_box_text_new();
+        app.setSleepDelayCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setSleepDelayCombo, TRUE);
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setSleepDelayCombo), tr("默认（45 秒）", "Default (45s)", "По умолчанию (45 с)"));
         gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(app.setSleepDelayCombo), tr("较长（3 分钟）", "Long (3 min)", "Дольше (3 мин)"));
@@ -3633,7 +3647,7 @@ static void showSettingsWindow() {
         GtkWidget* g = makeTabGrid("comparison", tr("实现对比", "Compare", "Сравнение"));
         int r = 0;
         auto addChoice = [&](LinuxApp::Choice field, const char* title, const char* fork, const char* upstream) {
-            GtkWidget* combo = gtk_combo_box_text_new();
+            GtkWidget* combo = newTextCombo();
             gtk_widget_set_hexpand(combo, TRUE);
             gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo), (std::string("Fork · ") + fork).c_str());
             gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo), (std::string("Upstream · ") + upstream).c_str());
@@ -3713,7 +3727,7 @@ static void showSettingsWindow() {
         }),nullptr);
         gtk_grid_attach(GTK_GRID(g),app.setCombineControllerChk,0,r++,3,1);
         gtk_grid_attach(GTK_GRID(g), leftLabel(tr("显示于虚拟桌面", "Show on Virtual Desktop", "Виртуальный рабочий стол")), 0, r, 1, 1);
-        app.setDesktopCombo = gtk_combo_box_text_new();
+        app.setDesktopCombo = newTextCombo();
         gtk_widget_set_hexpand(app.setDesktopCombo, TRUE);
         gtk_widget_set_tooltip_text(app.setDesktopCombo,
             tr("切换后立即生效；按 KDE 桌面 ID 保存，重命名或排序后仍保持选择。",
@@ -4221,7 +4235,7 @@ static void rebuildDetail() {
                     gtk_grid_attach(GTK_GRID(grid), sc, 1, row, 1, 1);
                     gtk_grid_attach(GTK_GRID(grid), valLbl, 2, row++, 1, 1);
                 } else if (item.type == kuro_plugin::SettingType::Select) {
-                    GtkWidget* cb = gtk_combo_box_text_new();
+                    GtkWidget* cb = newTextCombo();
                     gtk_widget_set_hexpand(cb, TRUE);
                     std::string curStr = curVal.asString(defVal.asString(""));
                     int selIdx = 0;
@@ -5455,7 +5469,7 @@ static void showGamepadPrompt(LinuxApp& app,int recommendation) {
     auto* hint = gtk_label_new(tr("按键气泡按所选键位显示。", "Button badges use your chosen layout.", "Подсказки кнопок следуют выбранной раскладке."));
     gtk_label_set_xalign(GTK_LABEL(hint),0);
     gtk_box_pack_start(GTK_BOX(box),hint,false,false,0);
-    auto* picker = gtk_combo_box_text_new();
+    auto* picker = newTextCombo();
     for (const auto* name : {
         tr("Xbox · 下 A 右 B · 错位摇杆", "Xbox · Bottom A, right B · Offset sticks", "Xbox · A снизу, B справа · Асимметричные стики"),
         tr("PlayStation · ✕ ○ □ △ · 对称摇杆", "PlayStation · ✕ ○ □ △ · Symmetric sticks", "PlayStation · ✕ ○ □ △ · Симметричные стики"),
