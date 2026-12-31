@@ -1445,7 +1445,51 @@ enum CatRenderer {
                       height: rasterScale(hypot(transform.c, transform.d)))
     }
 
-    private static func drawMouse(in ctx: CGContext, physics: CatPhysics, kbSkin: KeyboardSkinSpec) {
+    private static func drawCarriedMouse(in ctx: CGContext, physics: CatPhysics, kbSkin: KeyboardSkinSpec,
+                                         head: CGPoint, headScale: CGFloat, lift: CGFloat) {
+        let t = smoothstep(0, KuroRig.advantage360MouseLiftEnd, lift)
+        let press = max(physics.mousePressLeft.value, physics.mousePressRight.value, physics.mousePressMiddle.value)
+        let source = CGPoint(x: CatPhysics.mouseBaseCenter.x + physics.mouseOffset.point.x,
+                             y: CatPhysics.mouseBaseCenter.y + physics.mouseOffset.point.y + press * 1.6)
+        let tilt = physics.headTilt.value
+        let muzzle = projectHead3D(x: 0, y: KuroRig.advantage360MouthY, z: KuroRig.advantage360MouthZ,
+                                  yawRad: physics.headYaw.value * KuroRig.yawPerUnit,
+                                  pitchRad: physics.headPitch.value * KuroRig.pitchPerUnit).pt
+        let radius = KuroRig.advantage360MouseRadius * KuroRig.advantage360MouseScale * KuroRig.advantage360MouseProfile
+        let dx = muzzle.x * headScale, dy = (muzzle.y + radius) * headScale
+        let target = CGPoint(x: head.x + dx * cos(tilt) - dy * sin(tilt),
+                             y: head.y + dx * sin(tilt) + dy * cos(tilt))
+        var center = lerpPt(source, target, t)
+        center.y -= KuroRig.advantage360MouseArc * 4 * t * (1 - t)
+        let scale = lerp(1, KuroRig.advantage360MouseScale * headScale, t)
+        let profile = lerp(1, KuroRig.advantage360MouseProfile, t)
+        ctx.saveGState()
+        ctx.translateBy(x: center.x, y: center.y)
+        ctx.rotate(by: t * (tilt - .pi / 2 - KuroRig.advantage360MouseAngle))
+        ctx.scaleBy(x: scale, y: scale)
+        ctx.translateBy(x: -source.x, y: -source.y)
+        drawMouse(in: ctx, physics: physics, kbSkin: kbSkin, profile: profile)
+        ctx.translateBy(x: source.x, y: source.y)
+        ctx.rotate(by: KuroRig.advantage360MouseAngle)
+        ctx.scaleBy(x: profile, y: 1)
+        let end = KuroRig.advantage360MouseLiftEnd
+        let bite = smoothstep(0.9 * end, end, lift)
+        if bite > 0 {
+            ctx.setLineWidth(1)
+            ctx.setFillColor(NSColor(calibratedRed: 1, green: 0.99, blue: 0.94, alpha: 1).cgColor)
+            ctx.setStrokeColor(NSColor(calibratedRed: 0.19, green: 0.16, blue: 0.17, alpha: 0.86).cgColor)
+            for y in [-KuroRig.advantage360ToothX, KuroRig.advantage360ToothX] {
+                let x = KuroRig.advantage360MouseRadius
+                ctx.move(to: CGPoint(x: x, y: y - KuroRig.advantage360ToothWidth * bite))
+                ctx.addLine(to: CGPoint(x: x - KuroRig.advantage360ToothLength * bite, y: y))
+                ctx.addLine(to: CGPoint(x: x, y: y + KuroRig.advantage360ToothWidth * bite))
+                ctx.drawPath(using: .fillStroke)
+            }
+        }
+        ctx.restoreGState()
+    }
+
+    private static func drawMouse(in ctx: CGContext, physics: CatPhysics, kbSkin: KeyboardSkinSpec, profile: CGFloat = 1) {
         let center = CGPoint(
             x: CatPhysics.mouseBaseCenter.x + physics.mouseOffset.point.x,
             y: CatPhysics.mouseBaseCenter.y + physics.mouseOffset.point.y
@@ -1454,7 +1498,8 @@ enum CatRenderer {
 
         ctx.saveGState()
         ctx.translateBy(x: center.x, y: center.y + pressShift)
-        ctx.rotate(by: 0.22) // angled naturally for the cat's right paw (facing the cat!)
+        ctx.rotate(by: 0.22)
+        if profile != 1 { ctx.scaleBy(x: profile, y: 1) }
 
         let isPressed = physics.mousePressLeft.value > 0.05
             || physics.mousePressRight.value > 0.05
@@ -9596,7 +9641,10 @@ enum CatRenderer {
         let carry = smoothstep(0.0, 0.90, lift)
         let liftS = smoothstep(0.0, 1.0, lift)
         let startle: CGFloat
-        if physics.isScruffDragging {
+        let split = KeyboardLayout.form == .advantage360 && !physics.isTabletActive && !physics.isTrackpadActive
+        if split {
+            startle = 1 - liftS
+        } else if physics.isScruffDragging {
             if physics.scruffHoldTime < 0.14 {
                 startle = 1.0
             } else {
@@ -9635,11 +9683,12 @@ enum CatRenderer {
 
         let baseShiftX = physics.bodyShiftX.value + swingH * 10.0
         let liftY = -liftS * 12.0 + sin(physics.time * 3.8) * 2.0 * (1.0 - startle) + swingY * 5.0
-        let headCenter = CGPoint(
+        var headCenter = CGPoint(
             x: 180.0 + baseShiftX,
             y: lerp(94.0, 108.0, startle) + liftY + (hs - 1.0) * 6.0
         )
 
+        if split { headCenter = lerpPt(headPosition(physics, skin: skin), headCenter, liftS) }
         let cheekHalfW = bd.cheekHalfW * skin.shape.cheekFullness * hs
         let crownY = bd.crownBaseY * hs
         let cheekY = bd.cheekY * hs
@@ -9738,7 +9787,7 @@ enum CatRenderer {
         }
 
         // 2. Dangling limp tail emerging from lower-right behind the hip with graceful outward separation from right hind paw
-        let tailPivot = CGPoint(x: rumpCenterX + hipHalfW * 0.60, y: torsoBottomY - 16.0)
+        var tailPivot = CGPoint(x: rumpCenterX + hipHalfW * 0.60, y: torsoBottomY - 16.0)
         let tailLen: CGFloat = 76.0 * skin.shape.tailLength * (1.0 + swingY * 0.14)
         let tailW: CGFloat = max(8.0, (isDazed ? 13.0 : bd.tailWidth * skin.shape.tailThickness) * 1.08)
         let rawTailAng = (tailSwing * (1.0 - startle * 0.25) + idleSway * 1.5) * 0.85
@@ -9746,9 +9795,17 @@ enum CatRenderer {
         let baseC1 = CGPoint(x: tailPivot.x + 26 + upBillow * 10, y: tailPivot.y + tailLen * 0.22 - upBillow * 10)
         let baseC2 = CGPoint(x: tailPivot.x + 36 + upBillow * 18, y: tailPivot.y + tailLen * 0.64 - upBillow * 26)
         let baseTip = CGPoint(x: tailPivot.x + 24 + upBillow * 24, y: tailPivot.y + tailLen - upBillow * 40)
-        let tailC1 = rot(baseC1, around: tailPivot, angle: tailAng * 0.45)
-        let tailC2 = rot(baseC2, around: tailPivot, angle: tailAng * 0.92)
-        let tailTip = rot(baseTip, around: tailPivot, angle: tailAng * 1.26)
+        var tailC1 = rot(baseC1, around: tailPivot, angle: tailAng * 0.45)
+        var tailC2 = rot(baseC2, around: tailPivot, angle: tailAng * 0.92)
+        var tailTip = rot(baseTip, around: tailPivot, angle: tailAng * 1.26)
+        if split && liftS < 1 {
+            let seated = tailCurve(seatX: CatPhysics.seatAnchor.x + physics.bodyShiftX.value,
+                                   seatY: CatPhysics.seatAnchor.y, physics: physics, skin: skin)
+            tailPivot = lerpPt(seated.root, tailPivot, liftS)
+            tailC1 = lerpPt(seated.c1, tailC1, liftS)
+            tailC2 = lerpPt(seated.c2, tailC2, liftS)
+            tailTip = lerpPt(seated.tip, tailTip, liftS)
+        }
         let tailCurvePath = CGMutablePath()
         tailCurvePath.move(to: tailPivot)
         tailCurvePath.addCurve(to: tailTip, control1: tailC1, control2: tailC2)
@@ -9758,9 +9815,9 @@ enum CatRenderer {
         //      leaving the central chest 100% unobstructed for vests/bibs/calico/brush art!
         //    - Hind legs emerge cleanly from the lower rounded belly hem with soft natural splay.
         struct DragLimb {
-            let root, tip: CGPoint
+            var root, tip: CGPoint
             let startW, endW: CGFloat
-            let bendX: CGFloat
+            var bendX: CGFloat
             let armSpace: SkinSpace?
             let isBehindBody: Bool
         }
@@ -9789,20 +9846,58 @@ enum CatRenderer {
         // Tuck front-arm roots cleanly INSIDE the torso silhouette so shoulders NEVER bulge outside the body!
         let shoulderInX = max(12.0 * hs, min(neckHalfW * 0.72, waistHalfW * 0.56))
         let armLen: CGFloat = 56.0
-        let frontLeftLimb = makeLimb(
+        var frontLeftLimb = makeLimb(
             rootA: CGPoint(x: headCenter.x - shoulderInX + hipLagX * 0.16, y: shoulderY),
             tipA: CGPoint(x: headCenter.x - shoulderInX + 1.5 - carry * 20.0 + hipLagX * 0.30, y: shoulderY + armLen + carry * 4.0),
             rootB: CGPoint(x: headCenter.x - shoulderInX + hipLagX * 0.12, y: shoulderY + 3.0),
             tipB: CGPoint(x: headCenter.x - shoulderInX - 4.0 - carry * 20.0 + hipLagX * 0.22, y: shoulderY + armLen * 0.84 + carry * 4.0),
             w0: 13.6, w1: 12.4, bendX: -1.5, swingScale: 0.42, splayDir: -0.65, armSpace: .leftArm
         )
-        let frontRightLimb = makeLimb(
+        var frontRightLimb = makeLimb(
             rootA: CGPoint(x: headCenter.x + shoulderInX + hipLagX * 0.16, y: shoulderY),
             tipA: CGPoint(x: headCenter.x + shoulderInX - 1.5 + carry * 8.0 + hipLagX * 0.30, y: shoulderY + armLen + carry * 4.0),
             rootB: CGPoint(x: headCenter.x + shoulderInX + hipLagX * 0.12, y: shoulderY + 3.0),
             tipB: CGPoint(x: headCenter.x + shoulderInX + 4.0 + carry * 8.0 + hipLagX * 0.22, y: shoulderY + armLen * 0.84 + carry * 4.0),
             w0: 13.6, w1: 12.4, bendX: 1.5, swingScale: 0.42, splayDir: 0.65, armSpace: .rightArm
         )
+
+        // Mirror shared/SplitCarry.hpp. Compute the grip before the outline pass.
+        struct Half {
+            let source, center: CGPoint
+            let angle, scale: CGFloat
+        }
+        var halves: [Half] = []
+        if split {
+            let t = smoothstep(KuroRig.advantage360ReachEnd, KuroRig.advantage360CarryEnd, lift)
+            let reach = smoothstep(0, KuroRig.advantage360ReachEnd, lift)
+            func tuck(_ limb: inout DragLimb, side: CGFloat, paw: CGPoint) {
+                let u = side < 0
+                    ? (KuroRig.advantage360DeckLeftU0 + KuroRig.advantage360DeckLeftU1) * 0.5
+                    : (KuroRig.advantage360DeckRightU0 + KuroRig.advantage360DeckRightU1) * 0.5
+                let source = KeyboardLayout.screenQuadPoint(su: u, sv: 0.5)
+                let bob = KuroRig.advantage360CarryBob * (swingY + side * limbSwing)
+                let target = CGPoint(x: headCenter.x + side * KuroRig.advantage360CarryX,
+                                     y: shoulderY + KuroRig.advantage360CarryY + bob)
+                var center = lerpPt(source, target, t)
+                center.x += side * KuroRig.advantage360CarrySpread * 4 * t * (1 - t)
+                let angle = t * (side * KuroRig.advantage360CarryAngle + limbSwing * KuroRig.advantage360CarrySway)
+                let scale = lerp(1, KuroRig.advantage360CarryScale, t)
+                let grip = CGPoint(x: center.x - side * KuroRig.advantage360GripInset * scale,
+                                   y: center.y + KuroRig.advantage360GripDrop * scale)
+                limb.tip = lerpPt(paw, rot(grip, around: center, angle: angle), reach)
+                limb.bendX += side * KuroRig.advantage360ArmBend * liftS
+                halves.append(Half(source: source, center: center, angle: angle, scale: scale))
+            }
+            let seat = CatPhysics.seatAnchor.x + physics.bodyShiftX.value
+            let spacing = bd.idleBotX * bw * skin.shape.armSpacing
+            func seatedPaw(_ live: CGPoint, _ rest: CGPoint, _ idleX: CGFloat) -> CGPoint {
+                hypot(live.x - rest.x, live.y - rest.y) < 6 ? CGPoint(x: idleX, y: live.y) : live
+            }
+            let left = seatedPaw(physics.leftPaw.point, CatPhysics.leftPawRest, seat - spacing)
+            let right = seatedPaw(physics.rightPaw.point, CatPhysics.rightPawRest, seat + spacing)
+            tuck(&frontLeftLimb, side: -1, paw: left)
+            tuck(&frontRightLimb, side: 1, paw: right)
+        }
 
         let hindRootX = max(13.0, hipHalfW * 0.42)
         let hindRootY = torsoBottomY + bottomDip * 0.20 - 12.0
@@ -10026,13 +10121,13 @@ enum CatRenderer {
             ctx.restoreGState()
         }
 
-        let catLayerAlpha = smoothstep(0.0, 0.22, lift)
+        let catLayerAlpha = split ? 1 : smoothstep(0.0, 0.22, lift)
         ctx.saveGState()
         ctx.setLineCap(.round)
         ctx.setLineJoin(.round)
 
         // Gentle pendulum rotation anchored right at the lifted scruff pinch point between the ears!
-        let bodyPendulum = max(-0.17, min(0.17, swingH * 0.16)) * smoothstep(0.0, 0.25, lift)
+        let bodyPendulum = max(-0.17, min(0.17, swingH * 0.16)) * (split ? liftS : smoothstep(0.0, 0.25, lift))
         if abs(bodyPendulum) > 0.001 {
             ctx.translateBy(x: scruffPinch.x, y: scruffPinch.y)
             ctx.rotate(by: bodyPendulum)
@@ -10402,84 +10497,101 @@ enum CatRenderer {
             ctx.setAlpha(1.0)
         }
 
-        // 5b. Carry the keyboard and mouse / tablet + middle-gripped stylus with smooth 2D inertia;
-        // at lift=0 (carry=0), the transform equals the exact desk coordinates so there is zero pop.
-        let worldKeyboardGrip = rot(frontRightLimb.tip, around: scruffPinch, angle: bodyPendulum)
-        let worldPointerGrip = rot(frontLeftLimb.tip, around: scruffPinch, angle: bodyPendulum)
-        let keyboardHandAngle = atan2(frontRightLimb.tip.y - frontRightLimb.root.y,
-                                      frontRightLimb.tip.x - frontRightLimb.root.x) - .pi / 2.0
-        let pointerHandAngle = atan2(frontLeftLimb.tip.y - frontLeftLimb.root.y,
-                                     frontLeftLimb.tip.x - frontLeftLimb.root.x) - .pi / 2.0
-        func carryTransform(from source: CGPoint, to target: CGPoint, angle: CGFloat, draw: () -> Void) {
-            let grip = lerpPt(source, target, carry)
-            ctx.saveGState()
-            ctx.setAlpha(1.0)
-            ctx.translateBy(x: scruffPinch.x, y: scruffPinch.y)
-            ctx.rotate(by: -bodyPendulum)
-            ctx.translateBy(x: -scruffPinch.x, y: -scruffPinch.y)
-            ctx.translateBy(x: grip.x, y: grip.y)
-            ctx.rotate(by: angle * carry)
-            ctx.translateBy(x: -source.x, y: -source.y)
-            draw()
-            ctx.restoreGState()
-        }
-
-        let kbGripDesk = KeyboardLayout.screenQuadPoint(su: 0.24, sv: 0.12)
-        carryTransform(from: kbGripDesk, to: worldKeyboardGrip,
-                       angle: 0.26 + keyboardHandAngle + bodyPendulum) {
-            drawKeyboard(in: ctx, physics: physics, kbSkin: kbSkin,
-                         eyeTheme: eyeTheme, showLegends: showKeyLegends,
-                         flipped: flipped, marquee: keyboardMarquee)
-        }
-        if physics.isTabletActive {
-            let tabletGrip = CatPhysics.tabletQuadPoint(u: 0.62, v: 0.12)
-            let tabletBaseAngle: CGFloat = -0.18
-            let tabletAngle: CGFloat = tabletBaseAngle + pointerHandAngle + bodyPendulum
-            carryTransform(from: tabletGrip, to: worldPointerGrip, angle: tabletAngle) {
-                drawTablet(in: ctx, physics: physics, theme: keyboardTheme, eyeTheme: eyeTheme)
-            }
-            let sourceHeldPen = physics.leftPawOnMouse || physics.scruffStartedHoldingPen
-            let originalNib = sourceHeldPen
-                ? (physics.isScruffDragging && physics.scruffStartedHoldingPen ? physics.scruffPenStartNib : physics.tabletNib.point)
-                : CatPhysics.tabletQuadPoint(u: 0.88, v: -0.02)
-            let parkedTail = CatPhysics.tabletQuadPoint(u: 0.18, v: -0.02)
-            let originalAngle = sourceHeldPen
-                ? (physics.isScruffDragging && physics.scruffStartedHoldingPen ? physics.scruffPenStartAngle : physics.stylusAngle)
-                : atan2(parkedTail.y - originalNib.y, parkedTail.x - originalNib.x)
-            let originalLength: CGFloat = sourceHeldPen ? 35.0 : hypot(parkedTail.x - originalNib.x, parkedTail.y - originalNib.y)
-            let heldAngle: CGFloat = CatPhysics.stylusBaseAngle + pointerHandAngle + bodyPendulum
-            let barrelGripDistance = CatPhysics.stylusBarrelGripDistance
-            let penToTabletAngle: CGFloat = CatPhysics.stylusBaseAngle - tabletBaseAngle
-            let gripOffset = CGPoint(x: CatPhysics.stylusGripOffsetX * cos(-tabletBaseAngle),
-                                     y: CatPhysics.stylusGripOffsetX * sin(-tabletBaseAngle))
-            let padContact = CGPoint(x: tabletGrip.x + gripOffset.x - cos(penToTabletAngle) * barrelGripDistance,
-                                     y: tabletGrip.y + gripOffset.y - sin(penToTabletAngle) * barrelGripDistance)
-            let localContact = lerpPt(originalNib, padContact, carry)
-            let tabletWorldGrip = lerpPt(tabletGrip, worldPointerGrip, carry)
-            let contactDelta = rot(localContact, around: tabletGrip, angle: tabletAngle * carry)
-            let penNib = CGPoint(x: tabletWorldGrip.x + contactDelta.x - tabletGrip.x,
-                                 y: tabletWorldGrip.y + contactDelta.y - tabletGrip.y)
-            ctx.saveGState()
-            ctx.setAlpha(1.0)
-            ctx.translateBy(x: scruffPinch.x, y: scruffPinch.y)
-            ctx.rotate(by: -bodyPendulum)
-            ctx.translateBy(x: -scruffPinch.x, y: -scruffPinch.y)
-            ctx.translateBy(x: penNib.x, y: penNib.y)
-            ctx.rotate(by: lerp(originalAngle, heldAngle, carry))
-            drawStylusBody(in: ctx, length: lerp(originalLength, 35.0, carry), theme: keyboardTheme,
-                           eyeTheme: eyeTheme, pressed: physics.tabletPenPress.value * (1.0 - carry))
-            ctx.restoreGState()
-        } else if physics.isTrackpadActive {
-            // Gripped at the middle of its back edge
-            let padGrip = CatPhysics.trackpadQuadPoint(u: 0.5, v: 0)
-            carryTransform(from: padGrip, to: worldPointerGrip, angle: -0.18 + pointerHandAngle + bodyPendulum) {
-                drawTrackpad(in: ctx, kbSkin: kbSkin)
+        if split {
+            // Clip cached artwork at the empty seam before applying each half's motion.
+            let seam = KeyboardLayout.screenQuadPoint(su: 0.5, sv: 0.5).x
+            for (index, half) in halves.enumerated() {
+                ctx.saveGState()
+                ctx.translateBy(x: half.center.x, y: half.center.y)
+                ctx.rotate(by: half.angle)
+                ctx.scaleBy(x: half.scale, y: half.scale)
+                ctx.translateBy(x: -half.source.x, y: -half.source.y)
+                ctx.clip(to: CGRect(x: index == 0 ? 0 : seam, y: 0,
+                                    width: index == 0 ? seam : KuroRig.canvasWidth - seam, height: KuroRig.canvasHeight))
+                drawKeyboard(in: ctx, physics: physics, kbSkin: kbSkin, eyeTheme: eyeTheme,
+                             showLegends: showKeyLegends, flipped: flipped, marquee: keyboardMarquee)
+                ctx.restoreGState()
             }
         } else {
-            let mouseGrip = CGPoint(x: CatPhysics.mouseBaseCenter.x + physics.mouseOffset.point.x,
-                                    y: CatPhysics.mouseBaseCenter.y + physics.mouseOffset.point.y - 10.0)
-            carryTransform(from: mouseGrip, to: worldPointerGrip, angle: -0.18 + pointerHandAngle + bodyPendulum) {
-                drawMouse(in: ctx, physics: physics, kbSkin: kbSkin)
+            // 5b. Carry the keyboard and mouse / tablet + middle-gripped stylus with smooth 2D inertia;
+            // at lift=0 (carry=0), the transform equals the exact desk coordinates so there is zero pop.
+            let worldKeyboardGrip = rot(frontRightLimb.tip, around: scruffPinch, angle: bodyPendulum)
+            let worldPointerGrip = rot(frontLeftLimb.tip, around: scruffPinch, angle: bodyPendulum)
+            let keyboardHandAngle = atan2(frontRightLimb.tip.y - frontRightLimb.root.y,
+                                          frontRightLimb.tip.x - frontRightLimb.root.x) - .pi / 2.0
+            let pointerHandAngle = atan2(frontLeftLimb.tip.y - frontLeftLimb.root.y,
+                                         frontLeftLimb.tip.x - frontLeftLimb.root.x) - .pi / 2.0
+            func carryTransform(from source: CGPoint, to target: CGPoint, angle: CGFloat, draw: () -> Void) {
+                let grip = lerpPt(source, target, carry)
+                ctx.saveGState()
+                ctx.setAlpha(1.0)
+                ctx.translateBy(x: scruffPinch.x, y: scruffPinch.y)
+                ctx.rotate(by: -bodyPendulum)
+                ctx.translateBy(x: -scruffPinch.x, y: -scruffPinch.y)
+                ctx.translateBy(x: grip.x, y: grip.y)
+                ctx.rotate(by: angle * carry)
+                ctx.translateBy(x: -source.x, y: -source.y)
+                draw()
+                ctx.restoreGState()
+            }
+
+            let kbGripDesk = KeyboardLayout.screenQuadPoint(su: 0.24, sv: 0.12)
+            carryTransform(from: kbGripDesk, to: worldKeyboardGrip,
+                           angle: 0.26 + keyboardHandAngle + bodyPendulum) {
+                drawKeyboard(in: ctx, physics: physics, kbSkin: kbSkin,
+                             eyeTheme: eyeTheme, showLegends: showKeyLegends,
+                             flipped: flipped, marquee: keyboardMarquee)
+            }
+            if physics.isTabletActive {
+                let tabletGrip = CatPhysics.tabletQuadPoint(u: 0.62, v: 0.12)
+                let tabletBaseAngle: CGFloat = -0.18
+                let tabletAngle: CGFloat = tabletBaseAngle + pointerHandAngle + bodyPendulum
+                carryTransform(from: tabletGrip, to: worldPointerGrip, angle: tabletAngle) {
+                    drawTablet(in: ctx, physics: physics, theme: keyboardTheme, eyeTheme: eyeTheme)
+                }
+                let sourceHeldPen = physics.leftPawOnMouse || physics.scruffStartedHoldingPen
+                let originalNib = sourceHeldPen
+                    ? (physics.isScruffDragging && physics.scruffStartedHoldingPen ? physics.scruffPenStartNib : physics.tabletNib.point)
+                    : CatPhysics.tabletQuadPoint(u: 0.88, v: -0.02)
+                let parkedTail = CatPhysics.tabletQuadPoint(u: 0.18, v: -0.02)
+                let originalAngle = sourceHeldPen
+                    ? (physics.isScruffDragging && physics.scruffStartedHoldingPen ? physics.scruffPenStartAngle : physics.stylusAngle)
+                    : atan2(parkedTail.y - originalNib.y, parkedTail.x - originalNib.x)
+                let originalLength: CGFloat = sourceHeldPen ? 35.0 : hypot(parkedTail.x - originalNib.x, parkedTail.y - originalNib.y)
+                let heldAngle: CGFloat = CatPhysics.stylusBaseAngle + pointerHandAngle + bodyPendulum
+                let barrelGripDistance = CatPhysics.stylusBarrelGripDistance
+                let penToTabletAngle: CGFloat = CatPhysics.stylusBaseAngle - tabletBaseAngle
+                let gripOffset = CGPoint(x: CatPhysics.stylusGripOffsetX * cos(-tabletBaseAngle),
+                                         y: CatPhysics.stylusGripOffsetX * sin(-tabletBaseAngle))
+                let padContact = CGPoint(x: tabletGrip.x + gripOffset.x - cos(penToTabletAngle) * barrelGripDistance,
+                                         y: tabletGrip.y + gripOffset.y - sin(penToTabletAngle) * barrelGripDistance)
+                let localContact = lerpPt(originalNib, padContact, carry)
+                let tabletWorldGrip = lerpPt(tabletGrip, worldPointerGrip, carry)
+                let contactDelta = rot(localContact, around: tabletGrip, angle: tabletAngle * carry)
+                let penNib = CGPoint(x: tabletWorldGrip.x + contactDelta.x - tabletGrip.x,
+                                     y: tabletWorldGrip.y + contactDelta.y - tabletGrip.y)
+                ctx.saveGState()
+                ctx.setAlpha(1.0)
+                ctx.translateBy(x: scruffPinch.x, y: scruffPinch.y)
+                ctx.rotate(by: -bodyPendulum)
+                ctx.translateBy(x: -scruffPinch.x, y: -scruffPinch.y)
+                ctx.translateBy(x: penNib.x, y: penNib.y)
+                ctx.rotate(by: lerp(originalAngle, heldAngle, carry))
+                drawStylusBody(in: ctx, length: lerp(originalLength, 35.0, carry), theme: keyboardTheme,
+                               eyeTheme: eyeTheme, pressed: physics.tabletPenPress.value * (1.0 - carry))
+                ctx.restoreGState()
+            } else if physics.isTrackpadActive {
+                // Gripped at the middle of its back edge
+                let padGrip = CatPhysics.trackpadQuadPoint(u: 0.5, v: 0)
+                carryTransform(from: padGrip, to: worldPointerGrip, angle: -0.18 + pointerHandAngle + bodyPendulum) {
+                    drawTrackpad(in: ctx, kbSkin: kbSkin)
+                }
+            } else {
+                let mouseGrip = CGPoint(x: CatPhysics.mouseBaseCenter.x + physics.mouseOffset.point.x,
+                                        y: CatPhysics.mouseBaseCenter.y + physics.mouseOffset.point.y - 10.0)
+                carryTransform(from: mouseGrip, to: worldPointerGrip, angle: -0.18 + pointerHandAngle + bodyPendulum) {
+                    drawMouse(in: ctx, physics: physics, kbSkin: kbSkin)
+                }
             }
         }
 
@@ -10488,8 +10600,14 @@ enum CatRenderer {
             ctx.setAlpha(catLayerAlpha)
             ctx.beginTransparencyLayer(auxiliaryInfo: nil)
         }
+        if split && lift < KuroRig.advantage360ReachEnd {
+            drawCarriedMouse(in: ctx, physics: physics, kbSkin: kbSkin, head: headCenter, headScale: hs, lift: lift)
+        }
         drawDragLimb(frontLeftLimb)
         drawDragLimb(frontRightLimb)
+        if split && lift >= KuroRig.advantage360ReachEnd {
+            drawCarriedMouse(in: ctx, physics: physics, kbSkin: kbSkin, head: headCenter, headScale: hs, lift: lift)
+        }
 
         // 7. Skin stickers / decorations stay anchored cleanly to the lifted cat's head and neck!
         if !skin.decorations.isEmpty {

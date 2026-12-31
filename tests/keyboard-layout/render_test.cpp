@@ -1,5 +1,6 @@
 #include "../../linux/src/CatRenderer.hpp"
 #include <cairo.h>
+#include <cassert>
 #include <cstdlib>
 #include <cstdio>
 #include <string>
@@ -9,6 +10,90 @@ static bool overlaps(const KeyboardKeyRect& a, const KeyboardKeyRect& b) {
     constexpr float eps = 0.001f;
     return a.x + eps < b.x + b.width && b.x + eps < a.x + a.width &&
            a.y + eps < b.y + b.height && b.y + eps < a.y + a.height;
+}
+
+// Exercise the full reach, carry and release path, including the extremes of the drag springs.
+static void checkSplitCarry() {
+    using namespace kurorig;
+    for (bool level : {false, true}) {
+        KeyboardLayout::levelKeyboard() = level;
+        for (float swing : {-0.87f, 0.0f, 0.87f}) {
+            for (int i = 0; i <= 100; ++i) {
+                float lift = i / 100.0f;
+                float gap[2]{};
+                for (int side : {-1, 1}) {
+                    Pt start = side < 0 ? CatPhysics::LeftPawRest : CatPhysics::RightPawRest;
+                    auto half = splitcarry::half(side, lift, {180, 124}, start, swing, -swing);
+                    const auto& deck = half.deck;
+                    if (lift == 0) {
+                        assert(half.paw.x == start.x && half.paw.y == start.y);
+                        assert(deck.center.x == deck.source.x && deck.center.y == deck.source.y);
+                        assert(deck.scale == 1 && deck.angle == 0);
+                    }
+                    if (lift >= Advantage360ReachEnd) {
+                        Pt contact = deck.mapOffset(-side * Advantage360GripInset, Advantage360GripDrop);
+                        assert(std::hypot(contact.x - half.paw.x, contact.y - half.paw.y) < 0.001f);
+                    }
+                    float inner = side < 0 ? Advantage360DeckLeftU1 : Advantage360DeckRightU0;
+                    float limit = side < 0 ? 0.0f : CanvasWidth;
+                    for (float v : {Advantage360DeckV0, Advantage360DeckV1}) {
+                        Pt edge = KeyboardLayout::screenQuadPoint(inner, v);
+                        for (float depth : {0.0f, 6.0f}) {
+                            Pt corner = deck.mapOffset(edge.x - deck.source.x, edge.y + depth - deck.source.y);
+                            limit = side < 0 ? std::max(limit, corner.x) : std::min(limit, corner.x);
+                        }
+                    }
+                    gap[side > 0] = limit;
+                }
+                assert(gap[1] - gap[0] > 1.0f);
+            }
+        }
+    }
+
+    // Render with distinctive colors so a single board, a lost half or a mouse
+    // left on the desk cannot pass by just getting the geometry math right.
+    CatSettings settings;
+    settings.keyboardForm = KeyboardForm::Advantage360;
+    settings.keyboardMarquee = false;
+    CatPhysics physics;
+    physics.setDragging(true);
+    physics.scruffDrag.value = 1;
+    physics.scruffHoldTime = 1;
+    physics.musicIntensity = 1;
+    auto kb = KeyboardSkinSpec::builtInTheme(0);
+    kb.mouseBody = SkinColor::rgba(1, 0, 0);
+    kb.key = kb.deck = kb.base = SkinColor::rgba(0, 0, 1);
+    for (bool flipped : {false, true}) {
+        settings.flipHorizontal = flipped;
+        auto* surface = cairo_image_surface_create(CAIRO_FORMAT_ARGB32, 360, 320);
+        auto* cr = cairo_create(surface);
+        CatRenderer::draw(cr, physics, settings, builtInSkin(CatCoatTheme::ClassicBlack), kb);
+        assert(cairo_status(cr) == CAIRO_STATUS_SUCCESS);
+        cairo_destroy(cr);
+        cairo_surface_flush(surface);
+        int left = 0, right = 0, red = 0;
+        int x0 = 360, x1 = 0, y0 = 320, y1 = 0;
+        for (int y = 0; y < 320; ++y) {
+            auto* row = reinterpret_cast<const uint32_t*>(cairo_image_surface_get_data(surface)
+                                                       + y * cairo_image_surface_get_stride(surface));
+            for (int x = 0; x < 360; ++x) {
+                uint32_t color = row[x];
+                if (color == 0xffff0000u) {
+                    ++red;
+                    x0 = std::min(x0, x); x1 = std::max(x1, x);
+                    y0 = std::min(y0, y); y1 = std::max(y1, y);
+                }
+                if (color == 0xff0000ffu) {
+                    assert(y > 115 && y < 225 && std::abs(x - 180) > 6);
+                    if (x < 180) ++left; else ++right;
+                }
+            }
+        }
+        assert(left > 200 && right > 200);
+        assert(red > 200 && x0 > 155 && x1 < 205 && y0 > 85 && y1 < 125);
+        assert(x1 - x0 > y1 - y0);
+        cairo_surface_destroy(surface);
+    }
 }
 
 int main(int argc, char** argv) {
@@ -156,6 +241,7 @@ int main(int argc, char** argv) {
         std::fprintf(stderr, "PNG write failed: %s\n", cairo_status_to_string(status));
         return 1;
     }
+    if (advantage) checkSplitCarry();
     std::printf("PASS: %s keyboard — %zu keys, %zu deck(s), headless render %s\n",
                 advantage ? "Advantage 360" : "Compact 65%", caps.size(), decks.size(), argv[2]);
     return 0;

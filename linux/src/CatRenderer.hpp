@@ -14,6 +14,7 @@
 #include "CatPhysics.hpp"
 #include "../../shared/SkinSpec.hpp"
 #include "../../shared/Rig.hpp"
+#include "../../shared/SplitCarry.hpp"
 #include "../../shared/PartTextureWarp.hpp"
 #include "../../shared/GamepadTail.hpp"
 #include "../../shared/KeyboardSkinSpec.hpp"
@@ -1472,7 +1473,7 @@ private:
 
     // MARK: - Mini White Mouse (180° facing the cat)
 
-    static void drawMouse(cairo_t* cr, const CatPhysics& physics, const KeyboardSkinSpec& kbSkin) {
+    static void drawMouse(cairo_t* cr, const CatPhysics& physics, const KeyboardSkinSpec& kbSkin, float profile = 1.0f) {
         Pt center = { CatPhysics::MouseBaseCenter.x + physics.mouseOffset.point().x,
                       CatPhysics::MouseBaseCenter.y + physics.mouseOffset.point().y };
         float pressShift = std::max({physics.mousePressLeft.value, physics.mousePressRight.value, physics.mousePressMiddle.value}) * 1.6f;
@@ -1480,6 +1481,7 @@ private:
         cairo_save(cr);
         cairo_translate(cr, center.x, center.y + pressShift);
         cairo_rotate(cr, 0.22);
+        if (profile != 1) cairo_scale(cr, profile, 1);
 
         // Shadow
         cairo_new_path(cr);
@@ -1886,7 +1888,8 @@ private:
         return { top, skirt, dark ? 0.16 : 0.55 };
     }
 
-    static void drawKeyboard(cairo_t* cr, const CatPhysics& physics, const KeyboardSkinSpec& kbSkin, EyeColorTheme eyeTheme, bool showLegends, bool marquee, bool flipped = false) {
+    static void drawKeyboard(cairo_t* cr, const CatPhysics& physics, const KeyboardSkinSpec& kbSkin, EyeColorTheme eyeTheme, bool showLegends, bool marquee, bool flipped = false,
+                             splitcarry::Side side = splitcarry::Side::Both) {
         const auto& decks = KeyboardLayout::deckRects();
         const auto& firstDeck = decks.front();
         const auto& lastDeck = decks.back();
@@ -1895,6 +1898,7 @@ private:
         constexpr float depth = 6.0f;
 
         for (const auto& deck : decks) {
+            if (!splitcarry::includes(side, deck.topU1 < 0.5f)) continue;
             Pt dtl = KeyboardLayout::screenQuadPoint(deck.topU0, deck.v0);
             Pt dtr = KeyboardLayout::screenQuadPoint(deck.topU1, deck.v0);
             Pt dbl = KeyboardLayout::screenQuadPoint(deck.bottomU0, deck.v1);
@@ -1913,6 +1917,7 @@ private:
 
         cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
         for (const auto& deck : decks) {
+            if (!splitcarry::includes(side, deck.topU1 < 0.5f)) continue;
             Pt dtl = KeyboardLayout::screenQuadPoint(deck.topU0, deck.v0);
             Pt dtr = KeyboardLayout::screenQuadPoint(deck.topU1, deck.v0);
             Pt dbl = KeyboardLayout::screenQuadPoint(deck.bottomU0, deck.v1);
@@ -1953,9 +1958,10 @@ private:
         float bandLen2 = bandDx * bandDx + bandDy * bandDy;
         if (marquee) {
             cairo_save(cr);
-            // Build one clip containing both halves of a split board.
+            // Keep the marquee on the visible deck(s).
             cairo_new_path(cr);
             for (const auto& deck : decks) {
+                if (!splitcarry::includes(side, deck.topU1 < 0.5f)) continue;
                 drawRoundedQuadPath(cr,
                     KeyboardLayout::screenQuadPoint(deck.topU0, deck.v0),
                     KeyboardLayout::screenQuadPoint(deck.topU1, deck.v0),
@@ -2004,6 +2010,8 @@ private:
             if (it != physics.keyGlow.end()) glow = it->second;
 
             KeyboardKeyRect rect = KeyboardLayout::keyRect(cap);
+            // Key coordinates face the cat, opposite to the deck's screen coordinates.
+            if (!splitcarry::includes(side, rect.x + rect.width * 0.5f > 0.5f)) continue;
             float su0 = (1.0f - (rect.x + rect.width)) + padU;
             float su1 = (1.0f - rect.x) - padU;
             float sv0 = (1.0f - (rect.y + rect.height)) + padV;
@@ -2138,6 +2146,8 @@ private:
         // Backlit keycap glow halos
         for (const auto& kv : physics.keyGlow) {
             if (kv.second <= 0.05f) continue;
+            if (side != splitcarry::Side::Both &&
+                !splitcarry::includes(side, KeyboardLayout::prefersViewerLeftPawForKey(kv.first))) continue;
             Pt c = KeyboardLayout::canvasPointForKey(kv.first);
             double r = 17.0 + kv.second * 6.0;
             cairo_pattern_t* pat = cairo_pattern_create_radial(c.x, c.y, 0, c.x, c.y, r);
@@ -6264,7 +6274,11 @@ public:
                                         bool overrideSkinIris, double lift, bool flipped = false) {
         double liftS = smoothstepD(0.0, 1.0, lift);
         double startle = 0.0;
-        if (physics.isScruffDragging()) {
+        const bool split = KeyboardLayout::form() == KeyboardForm::Advantage360 && !physics.isTabletActive;
+        if (split) {
+            // Use the same lift curve in both directions, including an interrupted pickup.
+            startle = 1 - liftS;
+        } else if (physics.isScruffDragging()) {
             if (physics.scruffHoldTime < 0.14f) {
                 startle = 1.0;
             } else {
@@ -6303,6 +6317,14 @@ public:
             180.0 + baseShiftX,
             lerpD(94.0, 108.0, startle) + liftY + (hs - 1.0) * 6.0
         };
+        if (split) {
+            double breath = std::sin(physics.time * 2.1f) * 1.6;
+            PtD seated{CatPhysics::SeatAnchor.x + physics.bodyShiftX.value + physics.bodyTilt.value * 36.0
+                           + physics.headYaw.value * kurorig::HeadShiftPerYaw,
+                       126.0 + bd.headLift + physics.headOffsetY.value + physics.headPitch.value * 4.8
+                           + breath * 1.1 - lift * 22.0};
+            headCenterD = lerpPtD(seated, headCenterD, liftS);
+        }
         Pt headCenter = { (float)headCenterD.x, (float)headCenterD.y };
 
         double cheekHalfW = (double)bd.cheekHalfW * (double)skin.shape.cheekFullness * hs;
@@ -6394,6 +6416,14 @@ public:
         PtD tailC1  = rot(baseC1,  tailPivot, tailAng * 0.45);
         PtD tailC2  = rot(baseC2,  tailPivot, tailAng * 0.92);
         PtD tailTip = rot(baseTip, tailPivot, tailAng * 1.26);
+        if (split && liftS < 1) {
+            TailCurve seated = tailCurve(CatPhysics::SeatAnchor.x + physics.bodyShiftX.value,
+                                         CatPhysics::SeatAnchor.y, physics, skin);
+            tailRoot = lerpPtD({seated.x0, seated.y0}, tailRoot, liftS);
+            tailC1 = lerpPtD({seated.x1, seated.y1}, tailC1, liftS);
+            tailC2 = lerpPtD({seated.x2, seated.y2}, tailC2, liftS);
+            tailTip = lerpPtD({seated.x3, seated.y3}, tailTip, liftS);
+        }
         auto traceTailCurve = [&]() {
             cairo_new_path(cr);
             cairo_move_to(cr, tailRoot.x, tailRoot.y);
@@ -6439,6 +6469,21 @@ public:
             { headCenterD.x + shoulderInX + 4.0 + hipLagX * 0.22, shoulderY + armLen * 0.84 },
             13.6, 12.4, 1.5, 0.42, 0.65, 1, false
         );
+
+        splitcarry::Half leftHalf{}, rightHalf{};
+        if (split) {
+            Pt shoulder{headCenter.x, static_cast<float>(shoulderY)};
+            float seat = CatPhysics::SeatAnchor.x + physics.bodyShiftX.value;
+            float spacing = bd.idleBotX * bw * skin.shape.armSpacing;
+            Pt left = splitcarry::seatedPaw(physics.leftPaw.point(), CatPhysics::LeftPawRest, seat - spacing);
+            Pt right = splitcarry::seatedPaw(physics.rightPaw.point(), CatPhysics::RightPawRest, seat + spacing);
+            leftHalf = splitcarry::half(-1, lift, shoulder, left, limbSwing, swingY);
+            rightHalf = splitcarry::half(1, lift, shoulder, right, limbSwing, swingY);
+            frontLeftLimb.tip = {leftHalf.paw.x, leftHalf.paw.y};
+            frontRightLimb.tip = {rightHalf.paw.x, rightHalf.paw.y};
+            frontLeftLimb.bendX -= kurorig::Advantage360ArmBend * liftS;
+            frontRightLimb.bendX += kurorig::Advantage360ArmBend * liftS;
+        }
 
         double hindRootX = std::max(13.0, hipHalfW * 0.42);
         double hindRootY = torsoBottomY + bottomDip * 0.20 - 12.0;
@@ -6689,13 +6734,14 @@ public:
             cairo_restore(cr);
         };
 
-        double liftAlpha = smoothstepD(0.0, 0.22, lift);
+        double liftAlpha = split ? 1.0 : smoothstepD(0.0, 0.22, lift);
         cairo_save(cr);
         if (liftAlpha < 0.995) cairo_push_group(cr);
         cairo_set_line_cap(cr, CAIRO_LINE_CAP_ROUND);
         cairo_set_line_join(cr, CAIRO_LINE_JOIN_ROUND);
 
         double bodyPendulum = std::clamp(swingH * 0.16, -0.17, 0.17);
+        if (split) bodyPendulum *= liftS;
         if (std::fabs(bodyPendulum) > 0.001) {
             cairo_translate(cr, scruffPinch.x, scruffPinch.y);
             cairo_rotate(cr, bodyPendulum);
@@ -7060,66 +7106,121 @@ public:
         // 5. Native KuroCat Face Features (normal authentic almond eyes — no round bug-eyes!)
         drawHeadFeatures(cr, headCenter, physics, eyeTheme, skin, 0.0, 0.0, overrideSkinIris);
 
-        // 6. Carried Keyboard + Mouse / Graphics Tablet + Held Stylus gripped cleanly by its middle!
-        constexpr double carryScale = 0.74;
-        double carryAngle = bodyPendulum * 0.85 + swingH * 0.14;
-        Pt kbMid = KeyboardLayout::screenQuadPoint(0.5f, 0.5f);
-        PtD deskAnchor = physics.isTabletActive ? PtD{ 134.0, (double)kbMid.y } : PtD{ 166.0, (double)kbMid.y };
-        PtD carryPivot = { rumpCenterX + 4.0, std::min(226.0, shoulderY + armLen + 36.0) };
-        double carryCos = std::cos(carryAngle), carrySin = std::sin(carryAngle);
-        auto mapDesk = [&](Pt dp) -> PtD {
-            double dx = ((double)dp.x - deskAnchor.x) * carryScale;
-            double dy = ((double)dp.y - deskAnchor.y) * carryScale;
-            return { carryPivot.x + dx * carryCos - dy * carrySin,
-                     carryPivot.y + dx * carrySin + dy * carryCos };
-        };
-
-        DragLimb carriedLeftLimb = frontLeftLimb;
-        DragLimb carriedRightLimb = frontRightLimb;
-        Pt deskNib = physics.scruffStartedHoldingPen ? physics.scruffPenStartNib : CatPhysics::tabletQuadPoint(0.58f, 0.48f);
-        double carryPenRad = (double)(physics.scruffStartedHoldingPen ? physics.scruffPenStartAngle : physics.stylusAngle()) + carryAngle;
-        PtD carriedNib = mapDesk(deskNib);
-        PtD carriedPenGrip = {
-            carriedNib.x + std::cos(carryPenRad) * ((double)CatPhysics::StylusBarrelGripDistance * carryScale),
-            carriedNib.y + std::sin(carryPenRad) * ((double)CatPhysics::StylusBarrelGripDistance * carryScale)
-        };
-        PtD leftGearTarget = physics.isTabletActive
-            ? carriedPenGrip
-            : mapDesk({ CatPhysics::MouseBaseCenter.x + physics.mouseOffset.point().x,
-                        CatPhysics::MouseBaseCenter.y + physics.mouseOffset.point().y - 4.0f });
-        PtD rightGearTarget = mapDesk(KeyboardLayout::screenQuadPoint(0.52f, 0.12f));
-        carriedLeftLimb.tip = lerpPtD(leftGearTarget, frontLeftLimb.tip, startle);
-        carriedRightLimb.tip = lerpPtD(rightGearTarget, frontRightLimb.tip, startle);
-
-        cairo_save(cr);
-        cairo_translate(cr, carryPivot.x, carryPivot.y);
-        cairo_rotate(cr, carryAngle);
-        cairo_scale(cr, carryScale, carryScale);
-        cairo_translate(cr, -deskAnchor.x, -deskAnchor.y);
-        if (physics.isTabletActive) {
-            drawTablet(cr, physics, kbTheme, eyeTheme);
-        } else {
-            drawMouse(cr, physics, kbSkin);
-        }
-        drawKeyboard(cr, physics, kbSkin, eyeTheme, showKeyLegends, keyboardMarquee, flipped);
-        cairo_restore(cr);
-
-        // 7. Dangling / Carrying Front Arms
-        drawDragLimb(carriedLeftLimb);
-        drawDragLimb(carriedRightLimb);
-
-        if (physics.isTabletActive) {
-            float press = std::clamp(physics.tabletPenPress.value, 0.0f, 1.0f);
-            PtD heldNib = {
-                carriedLeftLimb.tip.x - std::cos(carryPenRad) * ((double)CatPhysics::StylusBarrelGripDistance * carryScale),
-                carriedLeftLimb.tip.y - std::sin(carryPenRad) * ((double)CatPhysics::StylusBarrelGripDistance * carryScale) + press * 1.1
+        if (split) {
+            using namespace kurorig;
+            auto place = [&](const splitcarry::Transform& t) {
+                cairo_translate(cr, t.center.x, t.center.y);
+                cairo_rotate(cr, t.angle);
+                cairo_scale(cr, t.scale, t.scale);
+                cairo_translate(cr, -t.source.x, -t.source.y);
             };
+            auto drawHalf = [&](const splitcarry::Transform& t, splitcarry::Side side) {
+                cairo_save(cr);
+                place(t);
+                drawKeyboard(cr, physics, kbSkin, eyeTheme, showKeyLegends, keyboardMarquee, flipped, side);
+                cairo_restore(cr);
+            };
+            drawHalf(leftHalf.deck, splitcarry::Side::Left);
+            drawHalf(rightHalf.deck, splitcarry::Side::Right);
+
+            auto drawArms = [&]() {
+                drawDragLimb(frontLeftLimb);
+                drawDragLimb(frontRightLimb);
+            };
+            // The paw is in front of the mouse until it reaches the keyboard.
+            if (lift >= Advantage360ReachEnd) drawArms();
+            Pt muzzle = projectHead3D(0, Advantage360MouthY, Advantage360MouthZ,
+                                      physics.headYaw.value * YawPerUnit, physics.headPitch.value * PitchPerUnit);
+            Pt offset = physics.mouseOffset.point();
+            float press = std::max({physics.mousePressLeft.value, physics.mousePressRight.value,
+                                    physics.mousePressMiddle.value}) * 1.6f;
+            Pt source{CatPhysics::MouseBaseCenter.x + offset.x, CatPhysics::MouseBaseCenter.y + offset.y + press};
+            auto mouse = splitcarry::mouse(lift, source, headCenter, muzzle, hs, physics.headTilt.value);
             cairo_save(cr);
-            cairo_translate(cr, heldNib.x, heldNib.y);
-            cairo_rotate(cr, carryPenRad);
-            cairo_scale(cr, carryScale, carryScale);
-            drawStylusBody(cr, 35.0, kbTheme, eyeTheme, press);
+            float profile = 1 + (Advantage360MouseProfile - 1) * splitcarry::ease(0, Advantage360MouseLiftEnd, lift);
+            place(mouse);
+            drawMouse(cr, physics, kbSkin, profile);
+            cairo_translate(cr, source.x, source.y);
+            cairo_rotate(cr, Advantage360MouseAngle);
+            cairo_scale(cr, profile, 1);
+            // Two small canines overlap the shell only as the mouse meets the mouth.
+            float bite = splitcarry::ease(0.9f * Advantage360MouseLiftEnd, Advantage360MouseLiftEnd, lift);
+            if (bite > 0) {
+                cairo_set_line_width(cr, 1.0);
+                for (float y : {-Advantage360ToothX, Advantage360ToothX}) {
+                    cairo_move_to(cr, Advantage360MouseRadius, y - Advantage360ToothWidth * bite);
+                    cairo_line_to(cr, Advantage360MouseRadius - Advantage360ToothLength * bite, y);
+                    cairo_line_to(cr, Advantage360MouseRadius, y + Advantage360ToothWidth * bite);
+                    cairo_set_source_rgb(cr, 1.0, 0.99, 0.94);
+                    cairo_fill_preserve(cr);
+                    cairo_set_source_rgba(cr, 0.19, 0.16, 0.17, 0.86);
+                    cairo_stroke(cr);
+                }
+            }
             cairo_restore(cr);
+            if (lift < Advantage360ReachEnd) drawArms();
+        } else {
+            // 6. Carried Keyboard + Mouse / Graphics Tablet + Held Stylus gripped cleanly by its middle!
+            constexpr double carryScale = 0.74;
+            double carryAngle = bodyPendulum * 0.85 + swingH * 0.14;
+            Pt kbMid = KeyboardLayout::screenQuadPoint(0.5f, 0.5f);
+            PtD deskAnchor = physics.isTabletActive ? PtD{ 134.0, (double)kbMid.y } : PtD{ 166.0, (double)kbMid.y };
+            PtD carryPivot = { rumpCenterX + 4.0, std::min(226.0, shoulderY + armLen + 36.0) };
+            double carryCos = std::cos(carryAngle), carrySin = std::sin(carryAngle);
+            auto mapDesk = [&](Pt dp) -> PtD {
+                double dx = ((double)dp.x - deskAnchor.x) * carryScale;
+                double dy = ((double)dp.y - deskAnchor.y) * carryScale;
+                return { carryPivot.x + dx * carryCos - dy * carrySin,
+                         carryPivot.y + dx * carrySin + dy * carryCos };
+            };
+
+            DragLimb carriedLeftLimb = frontLeftLimb;
+            DragLimb carriedRightLimb = frontRightLimb;
+            Pt deskNib = physics.scruffStartedHoldingPen ? physics.scruffPenStartNib : CatPhysics::tabletQuadPoint(0.58f, 0.48f);
+            double carryPenRad = (double)(physics.scruffStartedHoldingPen ? physics.scruffPenStartAngle : physics.stylusAngle()) + carryAngle;
+            PtD carriedNib = mapDesk(deskNib);
+            PtD carriedPenGrip = {
+                carriedNib.x + std::cos(carryPenRad) * ((double)CatPhysics::StylusBarrelGripDistance * carryScale),
+                carriedNib.y + std::sin(carryPenRad) * ((double)CatPhysics::StylusBarrelGripDistance * carryScale)
+            };
+            PtD leftGearTarget = physics.isTabletActive
+                ? carriedPenGrip
+                : mapDesk({ CatPhysics::MouseBaseCenter.x + physics.mouseOffset.point().x,
+                            CatPhysics::MouseBaseCenter.y + physics.mouseOffset.point().y - 4.0f });
+            PtD rightGearTarget = mapDesk(KeyboardLayout::screenQuadPoint(0.52f, 0.12f));
+            carriedLeftLimb.tip = lerpPtD(leftGearTarget, frontLeftLimb.tip, startle);
+            carriedRightLimb.tip = lerpPtD(rightGearTarget, frontRightLimb.tip, startle);
+
+            cairo_save(cr);
+            cairo_translate(cr, carryPivot.x, carryPivot.y);
+            cairo_rotate(cr, carryAngle);
+            cairo_scale(cr, carryScale, carryScale);
+            cairo_translate(cr, -deskAnchor.x, -deskAnchor.y);
+            if (physics.isTabletActive) {
+                drawTablet(cr, physics, kbTheme, eyeTheme);
+            } else {
+                drawMouse(cr, physics, kbSkin);
+            }
+            drawKeyboard(cr, physics, kbSkin, eyeTheme, showKeyLegends, keyboardMarquee, flipped);
+            cairo_restore(cr);
+
+            // 7. Dangling / Carrying Front Arms
+            drawDragLimb(carriedLeftLimb);
+            drawDragLimb(carriedRightLimb);
+
+            if (physics.isTabletActive) {
+                float press = std::clamp(physics.tabletPenPress.value, 0.0f, 1.0f);
+                PtD heldNib = {
+                    carriedLeftLimb.tip.x - std::cos(carryPenRad) * ((double)CatPhysics::StylusBarrelGripDistance * carryScale),
+                    carriedLeftLimb.tip.y - std::sin(carryPenRad) * ((double)CatPhysics::StylusBarrelGripDistance * carryScale) + press * 1.1
+                };
+                cairo_save(cr);
+                cairo_translate(cr, heldNib.x, heldNib.y);
+                cairo_rotate(cr, carryPenRad);
+                cairo_scale(cr, carryScale, carryScale);
+                drawStylusBody(cr, 35.0, kbTheme, eyeTheme, press);
+                cairo_restore(cr);
+            }
         }
 
         // 8. Skin stickers / decorations stay anchored cleanly to the lifted cat's head and neck!

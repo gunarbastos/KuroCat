@@ -17,6 +17,7 @@
 #include "../../shared/CoatPatterns.hpp"
 #include "../../shared/SkinSpec.hpp"
 #include "../../shared/Rig.hpp"
+#include "../../shared/SplitCarry.hpp"
 #include "../../shared/PartTextureWarp.hpp"
 #include "../../shared/GamepadTail.hpp"
 #include "../../shared/KeyboardSkinSpec.hpp"
@@ -1591,7 +1592,7 @@ private:
 
     // MARK: - Mini White Mouse (180° facing the cat)
 
-    static void drawMouse(Gdiplus::Graphics& g, const CatPhysics& physics, const KeyboardSkinSpec& kbSkin) {
+    static void drawMouse(Gdiplus::Graphics& g, const CatPhysics& physics, const KeyboardSkinSpec& kbSkin, float profile = 1.0f) {
         using namespace Gdiplus;
         Pt center = { CatPhysics::MouseBaseCenter.x + physics.mouseOffset.point().x,
                       CatPhysics::MouseBaseCenter.y + physics.mouseOffset.point().y };
@@ -1600,6 +1601,7 @@ private:
         GraphicsState st = g.Save();
         g.TranslateTransform(center.x, center.y + pressShift);
         g.RotateTransform(0.22f * RadToDeg);
+        if (profile != 1) g.ScaleTransform(profile, 1);
 
         SolidBrush shadowBrush(Color(60, 0, 0, 0));
         g.FillEllipse(&shadowBrush, -13.5f, -9.5f, 27.0f, 31.0f);
@@ -1913,7 +1915,8 @@ private:
         return { top, skirt, (BYTE)(dark ? 41 : 140) };
     }
 
-    static void drawKeyboard(Gdiplus::Graphics& g, const CatPhysics& physics, const KeyboardSkinSpec& kbSkin, EyeColorTheme eyeTheme, bool showLegends, bool marquee, bool flipped = false) {
+    static void drawKeyboard(Gdiplus::Graphics& g, const CatPhysics& physics, const KeyboardSkinSpec& kbSkin, EyeColorTheme eyeTheme, bool showLegends, bool marquee, bool flipped = false,
+                             splitcarry::Side side = splitcarry::Side::Both) {
         using namespace Gdiplus;
         const auto& decks = KeyboardLayout::deckRects();
         const auto& firstDeck = decks.front();
@@ -1924,6 +1927,7 @@ private:
 
         // Shadow
         for (const auto& deck : decks) {
+            if (!splitcarry::includes(side, deck.topU1 < 0.5f)) continue;
             Pt dtl = KeyboardLayout::screenQuadPoint(deck.topU0, deck.v0);
             Pt dtr = KeyboardLayout::screenQuadPoint(deck.topU1, deck.v0);
             Pt dbl = KeyboardLayout::screenQuadPoint(deck.bottomU0, deck.v1);
@@ -1943,6 +1947,7 @@ private:
 
         GraphicsPath deckPath;
         for (const auto& deck : decks) {
+            if (!splitcarry::includes(side, deck.topU1 < 0.5f)) continue;
             Pt dtl = KeyboardLayout::screenQuadPoint(deck.topU0, deck.v0);
             Pt dtr = KeyboardLayout::screenQuadPoint(deck.topU1, deck.v0);
             Pt dbl = KeyboardLayout::screenQuadPoint(deck.bottomU0, deck.v1);
@@ -2042,6 +2047,8 @@ private:
 
             // 180° rotated to face the cat
             KeyboardKeyRect rect = KeyboardLayout::keyRect(cap);
+            // Key coordinates face the cat, opposite to the deck's screen coordinates.
+            if (!splitcarry::includes(side, rect.x + rect.width * 0.5f > 0.5f)) continue;
             float su0 = (1.0f - (rect.x + rect.width)) + padU;
             float su1 = (1.0f - rect.x) - padU;
             float sv0 = (1.0f - (rect.y + rect.height)) + padV;
@@ -2164,6 +2171,8 @@ private:
         // Radiant backlit glow halos over pressed keys
         for (const auto& kv : physics.keyGlow) {
             if (kv.second <= 0.05f) continue;
+            if (side != splitcarry::Side::Both &&
+                !splitcarry::includes(side, KeyboardLayout::prefersViewerLeftPawForKey(kv.first))) continue;
             Pt c = KeyboardLayout::canvasPointForKey(kv.first);
             float r = 17.0f + kv.second * 6.0f;
             GraphicsPath gp;
@@ -7592,7 +7601,11 @@ private:
         using namespace Gdiplus;
         float liftS = smoothstep(0.0f, 1.0f, lift);
         float startle = 0.0f;
-        if (physics.isScruffDragging_) {
+        const bool split = KeyboardLayout::form() == KeyboardForm::Advantage360 && !physics.isTabletActive;
+        if (split) {
+            // Use the same lift curve in both directions, including an interrupted pickup.
+            startle = 1 - liftS;
+        } else if (physics.isScruffDragging_) {
             if (physics.scruffHoldTime < 0.14f) {
                 startle = 1.0f;
             } else {
@@ -7634,6 +7647,7 @@ private:
             lerpF(94.0f, 108.0f, startle) + liftY + (hs - 1.0f) * 6.0f
         };
 
+        if (split) headCenter = lerpPt(headPosition(physics, skin), headCenter, liftS);
         float cheekHalfW = bd.cheekHalfW * skin.shape.cheekFullness * hs;
         float crownY = bd.crownBaseY * hs;
         float cheekY = bd.cheekY * hs;
@@ -7718,6 +7732,14 @@ private:
         Pt tailC1 = rot(baseC1, tailPivot, tailAng * 0.45f);
         Pt tailC2 = rot(baseC2, tailPivot, tailAng * 0.92f);
         Pt tailTip = rot(baseTip, tailPivot, tailAng * 1.26f);
+        if (split && liftS < 1) {
+            TailCurve seated = tailCurve(CatPhysics::SeatAnchor.x + physics.bodyShiftX.value,
+                                         CatPhysics::SeatAnchor.y, physics, skin);
+            tailRoot = lerpPt({seated.root.X, seated.root.Y}, tailRoot, liftS);
+            tailC1 = lerpPt({seated.c1.X, seated.c1.Y}, tailC1, liftS);
+            tailC2 = lerpPt({seated.c2.X, seated.c2.Y}, tailC2, liftS);
+            tailTip = lerpPt({seated.tip.X, seated.tip.Y}, tailTip, liftS);
+        }
         GraphicsPath tailCurvePath;
         tailCurvePath.AddBezier(PointF(tailRoot.x, tailRoot.y), PointF(tailC1.x, tailC1.y), PointF(tailC2.x, tailC2.y), PointF(tailTip.x, tailTip.y));
 
@@ -7760,6 +7782,21 @@ private:
             { headCenter.x + shoulderInX + 4.0f + hipLagX * 0.22f, shoulderY + armLen * 0.84f },
             13.6f, 12.4f, 1.5f, 0.42f, 0.65f, 1, false
         );
+
+        splitcarry::Half leftHalf{}, rightHalf{};
+        if (split) {
+            Pt shoulder{headCenter.x, static_cast<float>(shoulderY)};
+            float seat = CatPhysics::SeatAnchor.x + physics.bodyShiftX.value;
+            float spacing = bd.idleBotX * bw * skin.shape.armSpacing;
+            Pt left = splitcarry::seatedPaw(physics.leftPaw.point(), CatPhysics::LeftPawRest, seat - spacing);
+            Pt right = splitcarry::seatedPaw(physics.rightPaw.point(), CatPhysics::RightPawRest, seat + spacing);
+            leftHalf = splitcarry::half(-1, lift, shoulder, left, limbSwing, swingY);
+            rightHalf = splitcarry::half(1, lift, shoulder, right, limbSwing, swingY);
+            frontLeftLimb.tip = {leftHalf.paw.x, leftHalf.paw.y};
+            frontRightLimb.tip = {rightHalf.paw.x, rightHalf.paw.y};
+            frontLeftLimb.bendX -= kurorig::Advantage360ArmBend * liftS;
+            frontRightLimb.bendX += kurorig::Advantage360ArmBend * liftS;
+        }
 
         float hindRootX = std::max(13.0f, hipHalfW * 0.42f);
         float hindRootY = torsoBottomY + bottomDip * 0.20f - 12.0f;
@@ -7824,9 +7861,10 @@ private:
             return { p0L, p0R, p1L, p1R, midL, midR, r1 };
         };
 
-        drawWithLayerAlpha(g, smoothstep(0.0f, 0.22f, lift), [&](Graphics& lg) {
+        drawWithLayerAlpha(g, split ? 1.0f : smoothstep(0.0f, 0.22f, lift), [&](Graphics& lg) {
             GraphicsState pState = lg.Save();
             float bodyPendulum = std::clamp(swingH * 0.16f, -0.17f, 0.17f);
+            if (split) bodyPendulum *= liftS;
             if (std::fabs(bodyPendulum) > 0.001f) {
                 lg.TranslateTransform(scruffPinch.x, scruffPinch.y);
                 lg.RotateTransform(bodyPendulum * RadToDeg);
@@ -8287,71 +8325,125 @@ private:
             // 5. Native KuroCat Face Features (normal authentic almond eyes — no round bug-eyes!)
             drawHeadFeatures(lg, headCenter, physics, eyeTheme, skin, 0.0f, 0.0f, overrideSkinIris);
 
-            // 6. Carried Keyboard + Mouse / Graphics Tablet + Held Stylus gripped naturally in front!
-            constexpr float carryScale = 0.74f;
-            float carryAngle = bodyPendulum * 0.85f + swingH * 0.14f;
-            Pt kbMid = KeyboardLayout::screenQuadPoint(0.5f, 0.5f);
-            Pt deskAnchor = physics.isTabletActive ? Pt{ 134.0f, kbMid.y } : Pt{ 166.0f, kbMid.y };
-            Pt carryPivot = {
-                rumpCenterX + 4.0f,
-                std::min(226.0f, shoulderY + armLen + 36.0f)
-            };
-            float carryCos = std::cos(carryAngle), carrySin = std::sin(carryAngle);
-            auto mapDesk = [&](Pt dp) -> Pt {
-                float dx = (dp.x - deskAnchor.x) * carryScale;
-                float dy = (dp.y - deskAnchor.y) * carryScale;
-                return { carryPivot.x + dx * carryCos - dy * carrySin,
-                         carryPivot.y + dx * carrySin + dy * carryCos };
-            };
-
-            DragLimb carriedLeftLimb = frontLeftLimb;
-            DragLimb carriedRightLimb = frontRightLimb;
-            Pt deskNib = physics.scruffStartedHoldingPen ? physics.scruffPenStartNib : CatPhysics::tabletQuadPoint(0.58f, 0.48f);
-            float carryPenRad = (physics.scruffStartedHoldingPen ? physics.scruffPenStartAngle : physics.stylusAngle()) + carryAngle;
-            Pt carriedNib = mapDesk(deskNib);
-            Pt carriedPenGrip = {
-                carriedNib.x + std::cos(carryPenRad) * (CatPhysics::StylusBarrelGripDistance * carryScale),
-                carriedNib.y + std::sin(carryPenRad) * (CatPhysics::StylusBarrelGripDistance * carryScale)
-            };
-            Pt leftGearTarget = physics.isTabletActive
-                ? carriedPenGrip
-                : mapDesk({ CatPhysics::MouseBaseCenter.x + physics.mouseOffset.point().x, CatPhysics::MouseBaseCenter.y + physics.mouseOffset.point().y - 4.0f });
-            Pt rightGearTarget = mapDesk(KeyboardLayout::screenQuadPoint(0.52f, 0.12f));
-            carriedLeftLimb.tip = lerpPt(leftGearTarget, frontLeftLimb.tip, startle);
-            carriedRightLimb.tip = lerpPt(rightGearTarget, frontRightLimb.tip, startle);
-
-            {
-                GraphicsState gs = lg.Save();
-                lg.TranslateTransform(carryPivot.x, carryPivot.y);
-                lg.RotateTransform(carryAngle * RadToDeg);
-                lg.ScaleTransform(carryScale, carryScale);
-                lg.TranslateTransform(-deskAnchor.x, -deskAnchor.y);
-                if (physics.isTabletActive) {
-                    drawTablet(lg, physics, kbTheme, eyeTheme);
-                } else {
-                    drawMouse(lg, physics, kbSkin);
-                }
-                drawKeyboard(lg, physics, kbSkin, eyeTheme, showKeyLegends, keyboardMarquee, flipped);
-                lg.Restore(gs);
-            }
-
-            // 7. Dangling / Carrying Front Arms
-            drawDragLimb(carriedLeftLimb);
-            drawDragLimb(carriedRightLimb);
-
-            // Held stylus anchored by its middle directly at the carried left paw!
-            if (physics.isTabletActive) {
-                float press = std::clamp(physics.tabletPenPress.value, 0.0f, 1.0f);
-                Pt heldNib = {
-                    carriedLeftLimb.tip.x - std::cos(carryPenRad) * (CatPhysics::StylusBarrelGripDistance * carryScale),
-                    carriedLeftLimb.tip.y - std::sin(carryPenRad) * (CatPhysics::StylusBarrelGripDistance * carryScale) + press * 1.1f
+            if (split) {
+                using namespace kurorig;
+                auto place = [&](const splitcarry::Transform& t) {
+                    lg.TranslateTransform(t.center.x, t.center.y);
+                    lg.RotateTransform(t.angle * RadToDeg);
+                    lg.ScaleTransform(t.scale, t.scale);
+                    lg.TranslateTransform(-t.source.x, -t.source.y);
                 };
-                GraphicsState ss = lg.Save();
-                lg.TranslateTransform(heldNib.x, heldNib.y);
-                lg.RotateTransform(carryPenRad * RadToDeg);
-                lg.ScaleTransform(carryScale, carryScale);
-                drawStylusBody(lg, 35.0f, kbTheme, eyeTheme, press);
-                lg.Restore(ss);
+                auto drawHalf = [&](const splitcarry::Transform& t, splitcarry::Side side) {
+                    GraphicsState state = lg.Save();
+                    place(t);
+                    drawKeyboard(lg, physics, kbSkin, eyeTheme, showKeyLegends, keyboardMarquee, flipped, side);
+                    lg.Restore(state);
+                };
+                drawHalf(leftHalf.deck, splitcarry::Side::Left);
+                drawHalf(rightHalf.deck, splitcarry::Side::Right);
+
+                auto drawArms = [&]() {
+                    drawDragLimb(frontLeftLimb);
+                    drawDragLimb(frontRightLimb);
+                };
+                // The paw is in front of the mouse until it reaches the keyboard.
+                if (lift >= Advantage360ReachEnd) drawArms();
+                Pt muzzle = projectHead3D(0, Advantage360MouthY, Advantage360MouthZ,
+                                          physics.headYaw.value * YawPerUnit, physics.headPitch.value * PitchPerUnit);
+                Pt offset = physics.mouseOffset.point();
+                float press = std::max({physics.mousePressLeft.value, physics.mousePressRight.value,
+                                        physics.mousePressMiddle.value}) * 1.6f;
+                Pt source{CatPhysics::MouseBaseCenter.x + offset.x, CatPhysics::MouseBaseCenter.y + offset.y + press};
+                auto mouse = splitcarry::mouse(lift, source, headCenter, muzzle, hs, physics.headTilt.value);
+                GraphicsState state = lg.Save();
+                float profile = 1 + (Advantage360MouseProfile - 1) * splitcarry::ease(0, Advantage360MouseLiftEnd, lift);
+                place(mouse);
+                drawMouse(lg, physics, kbSkin, profile);
+                lg.TranslateTransform(source.x, source.y);
+                lg.RotateTransform(Advantage360MouseAngle * RadToDeg);
+                lg.ScaleTransform(profile, 1);
+                // Two small canines overlap the shell only as the mouse meets the mouth.
+                float bite = splitcarry::ease(0.9f * Advantage360MouseLiftEnd, Advantage360MouseLiftEnd, lift);
+                if (bite > 0) {
+                    SolidBrush enamel(Color(255, 255, 252, 240));
+                    Pen edge(Color(220, 48, 40, 42), 1.0f);
+                    for (float y : {-Advantage360ToothX, Advantage360ToothX}) {
+                        PointF tooth[] = {{Advantage360MouseRadius, y - Advantage360ToothWidth * bite},
+                                          {Advantage360MouseRadius - Advantage360ToothLength * bite, y},
+                                          {Advantage360MouseRadius, y + Advantage360ToothWidth * bite}};
+                        lg.FillPolygon(&enamel, tooth, 3);
+                        lg.DrawLines(&edge, tooth, 3);
+                    }
+                }
+                lg.Restore(state);
+                if (lift < Advantage360ReachEnd) drawArms();
+            } else {
+                // 6. Carried Keyboard + Mouse / Graphics Tablet + Held Stylus gripped naturally in front!
+                constexpr float carryScale = 0.74f;
+                float carryAngle = bodyPendulum * 0.85f + swingH * 0.14f;
+                Pt kbMid = KeyboardLayout::screenQuadPoint(0.5f, 0.5f);
+                Pt deskAnchor = physics.isTabletActive ? Pt{ 134.0f, kbMid.y } : Pt{ 166.0f, kbMid.y };
+                Pt carryPivot = {
+                    rumpCenterX + 4.0f,
+                    std::min(226.0f, shoulderY + armLen + 36.0f)
+                };
+                float carryCos = std::cos(carryAngle), carrySin = std::sin(carryAngle);
+                auto mapDesk = [&](Pt dp) -> Pt {
+                    float dx = (dp.x - deskAnchor.x) * carryScale;
+                    float dy = (dp.y - deskAnchor.y) * carryScale;
+                    return { carryPivot.x + dx * carryCos - dy * carrySin,
+                             carryPivot.y + dx * carrySin + dy * carryCos };
+                };
+
+                DragLimb carriedLeftLimb = frontLeftLimb;
+                DragLimb carriedRightLimb = frontRightLimb;
+                Pt deskNib = physics.scruffStartedHoldingPen ? physics.scruffPenStartNib : CatPhysics::tabletQuadPoint(0.58f, 0.48f);
+                float carryPenRad = (physics.scruffStartedHoldingPen ? physics.scruffPenStartAngle : physics.stylusAngle()) + carryAngle;
+                Pt carriedNib = mapDesk(deskNib);
+                Pt carriedPenGrip = {
+                    carriedNib.x + std::cos(carryPenRad) * (CatPhysics::StylusBarrelGripDistance * carryScale),
+                    carriedNib.y + std::sin(carryPenRad) * (CatPhysics::StylusBarrelGripDistance * carryScale)
+                };
+                Pt leftGearTarget = physics.isTabletActive
+                    ? carriedPenGrip
+                    : mapDesk({ CatPhysics::MouseBaseCenter.x + physics.mouseOffset.point().x, CatPhysics::MouseBaseCenter.y + physics.mouseOffset.point().y - 4.0f });
+                Pt rightGearTarget = mapDesk(KeyboardLayout::screenQuadPoint(0.52f, 0.12f));
+                carriedLeftLimb.tip = lerpPt(leftGearTarget, frontLeftLimb.tip, startle);
+                carriedRightLimb.tip = lerpPt(rightGearTarget, frontRightLimb.tip, startle);
+
+                {
+                    GraphicsState gs = lg.Save();
+                    lg.TranslateTransform(carryPivot.x, carryPivot.y);
+                    lg.RotateTransform(carryAngle * RadToDeg);
+                    lg.ScaleTransform(carryScale, carryScale);
+                    lg.TranslateTransform(-deskAnchor.x, -deskAnchor.y);
+                    if (physics.isTabletActive) {
+                        drawTablet(lg, physics, kbTheme, eyeTheme);
+                    } else {
+                        drawMouse(lg, physics, kbSkin);
+                    }
+                    drawKeyboard(lg, physics, kbSkin, eyeTheme, showKeyLegends, keyboardMarquee, flipped);
+                    lg.Restore(gs);
+                }
+
+                // 7. Dangling / Carrying Front Arms
+                drawDragLimb(carriedLeftLimb);
+                drawDragLimb(carriedRightLimb);
+
+                // Held stylus anchored by its middle directly at the carried left paw!
+                if (physics.isTabletActive) {
+                    float press = std::clamp(physics.tabletPenPress.value, 0.0f, 1.0f);
+                    Pt heldNib = {
+                        carriedLeftLimb.tip.x - std::cos(carryPenRad) * (CatPhysics::StylusBarrelGripDistance * carryScale),
+                        carriedLeftLimb.tip.y - std::sin(carryPenRad) * (CatPhysics::StylusBarrelGripDistance * carryScale) + press * 1.1f
+                    };
+                    GraphicsState ss = lg.Save();
+                    lg.TranslateTransform(heldNib.x, heldNib.y);
+                    lg.RotateTransform(carryPenRad * RadToDeg);
+                    lg.ScaleTransform(carryScale, carryScale);
+                    drawStylusBody(lg, 35.0f, kbTheme, eyeTheme, press);
+                    lg.Restore(ss);
+                }
             }
 
             // 8. Skin stickers / decorations stay anchored cleanly to the lifted cat's head and neck!
