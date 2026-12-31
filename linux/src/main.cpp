@@ -2695,7 +2695,9 @@ static void refreshSettingsWindow(LinuxApp& app) {
         gtk_combo_box_set_active(GTK_COMBO_BOX(app.setPurrCombo), app.settings.activePurrMode());
     }
     for (const auto& control : app.comparisonControls)
-        gtk_combo_box_set_active(GTK_COMBO_BOX(control.first), app.settings.comparison.*control.second);
+        gtk_combo_box_set_active(GTK_COMBO_BOX(control.first),
+            control.second == &ImplementationComparison::upstreamPurr
+                ? app.settings.comparison.purrSelection() : app.settings.comparison.*control.second);
     if (app.previewPurrButton)
         gtk_widget_set_sensitive(app.previewPurrButton, app.settings.activePurrMode() && app.settings.keySoundVolume > 0);
     if (app.trayStatus) gtk_label_set_text(GTK_LABEL(app.trayStatus),
@@ -2760,7 +2762,7 @@ static void applyComparison(LinuxApp& app, ImplementationComparison next) {
     const auto previous = app.settings.comparison;
     app.settings.comparison = next;
     app.settings.save();
-    if (previous.upstreamPurr != next.upstreamPurr) {
+    if (previous.purrSelection() != next.purrSelection()) {
         app.silencePurr();
         app.keySound.configurePurr(next.upstreamPurr ? app.settings.purrMode : 0, app.settings.keySoundVolume);
     }
@@ -3664,12 +3666,21 @@ static void showSettingsWindow() {
             gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo), (std::string("Upstream · ") + upstream).c_str());
             gtk_grid_attach(GTK_GRID(g), leftLabel(title), 0, r, 1, 1);
             gtk_grid_attach(GTK_GRID(g), combo, 1, r++, 2, 1);
+            if (field == &ImplementationComparison::upstreamPurr)
+                gtk_combo_box_text_append_text(GTK_COMBO_BOX_TEXT(combo),
+                    tr("Fork · 呼吸停顿", "Fork with pauses", "Fork с паузами"));
             app.comparisonControls.emplace_back(combo, field);
             g_signal_connect(combo, "changed", G_CALLBACK(+[](GtkComboBox* cb, gpointer) {
                 if (g_app->settingsUpdating) return;
                 auto next = g_app->settings.comparison;
-                for (const auto& control : g_app->comparisonControls)
-                    if (control.first == GTK_WIDGET(cb)) next.*control.second = gtk_combo_box_get_active(cb) == 1;
+                const int index = gtk_combo_box_get_active(cb);
+                if (index < 0) return;
+                for (const auto& control : g_app->comparisonControls) {
+                    if (control.first != GTK_WIDGET(cb)) continue;
+                    if (control.second == &ImplementationComparison::upstreamPurr) next.selectPurr(index);
+                    else next.*control.second = index == 1;
+                    break;
+                }
                 applyComparison(*g_app, next);
             }), nullptr);
         };
@@ -5763,10 +5774,12 @@ static gboolean onFrameTick(gpointer) {
                                        g_app->physics.scruffDizzyIntensity.value,
                                        effUx.suppressPurr);
     } else {
-        const float level = now < g_app->purrPreviewUntil ? 1.0f :
+        const bool preview = now < g_app->purrPreviewUntil;
+        const float level = preview ? 1.0f :
             KuroCatPurr::pettingLevel(g_app->physics.petHeadIntensity, g_app->physics.petBodyIntensity);
         g_app->purrAudio.update(level * (g_app->settings.keySoundVolume / 60.0f),
-                                g_app->settings.purrSound && !effUx.suppressPurr, dt);
+                                g_app->settings.purrSound && (preview || !effUx.suppressPurr), dt,
+                                g_app->settings.comparison.forkPurrPauses);
     }
     const bool gamepadPoseChanged = wasHoldingGamepad != g_app->physics.holdsGamepad();
     if (gamepadPoseChanged) updateInputShape(*g_app);

@@ -4,6 +4,7 @@
 #include <iostream>
 
 #include "../../shared/PurrSynth.hpp"
+#include "../../shared/KeySound.hpp"
 
 static double magnitudeAt(const std::vector<float>& samples, double frequency) {
     constexpr double pi = 3.14159265358979323846;
@@ -34,8 +35,31 @@ int main() {
     assert(rms > 0.15 && rms < 0.45);
     assert(seam < 0.02);
     assert(magnitudeAt(samples, 78.75) > magnitudeAt(samples, 401.0) * 8.0);
-    assert(KuroCatPurr::pettingLevel(0.2f, 0.0f) == 0.0f);
-    assert(KuroCatPurr::pettingLevel(1.0f, 0.0f) > 0.99f);
+    // A two-pixel head stroke registers 0.08 + 2/26. The old curve never started the stream.
+    assert(KuroCatPurr::pettingLevel(0.08f + 2.0f / 26, 0) > 0.015f);
+    for (float pet : {0.0f, 0.1f, 0.15f, 0.2f, 0.45f, 0.65f, 1.0f}) {
+        const float upstream = keysound::purrTargetLevel(keysound::PurrMode::PetOrSleep,
+                                                         pet, 0, 0, 0, 0, 0);
+        assert(KuroCatPurr::pettingLevel(pet, 0) == upstream);
+        assert(KuroCatPurr::pettingLevel(0, pet) == upstream);
+    }
+
+    const auto paused = KuroCatPurr::makeLoop(true);
+    assert(paused.size() == 117600);
+    assert(std::fabs(paused.front() - paused.back()) < 0.001f);
+    assert(magnitudeAt(paused, 78.75) > magnitudeAt(paused, 401.0) * 8);
+    auto energy = [&](double start, double end) {
+        double sum = 0;
+        for (size_t i = start * paused.size(); i < end * paused.size(); ++i) {
+            assert(std::isfinite(paused[i]) && std::fabs(paused[i]) <= 0.721f);
+            sum += paused[i] * paused[i];
+        }
+        return sum / (end - start);
+    };
+    const double turn = energy(0.46, 0.52);
+    assert(turn > 0 && energy(0.18, 0.28) > 16 * turn);
+    assert(energy(0.68, 0.78) > 16 * turn);
+    assert(energy(0.95, 1.0) < 2 * turn);
 
     std::cout << "frames=" << samples.size()
               << " peak=" << peak

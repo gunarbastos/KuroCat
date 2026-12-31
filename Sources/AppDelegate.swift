@@ -870,10 +870,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 suppressed: effUx.suppressPurr
             )
         } else {
-            let level: Float = now < purrPreviewUntil ? 1 :
+            let preview = now < purrPreviewUntil
+            let level: Float = preview ? 1 :
                 PurrAudio.pettingLevel(head: physics.petHeadIntensity, body: physics.petBodyIntensity)
             purrAudio.update(requestedLevel: level * Float(sNow.keySoundVolume) / 60,
-                             enabled: sNow.purrSound && !effUx.suppressPurr, dt: TimeInterval(dt))
+                             enabled: sNow.purrSound && (preview || !effUx.suppressPurr),
+                             dt: TimeInterval(dt), pauses: sNow.forkPurrPauses)
         }
         view.updateHoverAndClickThrough()
         view.tickToast(dt: dt)

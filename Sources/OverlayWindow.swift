@@ -2749,7 +2749,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
                 card.addSubview(makeLabel(title, yPos: y, rowH: 48))
                 let popup = NSPopUpButton(frame: NSRect(x: cardW - 196, y: y + 12, width: 180, height: 24), pullsDown: false)
                 popup.addItems(withTitles: ["Fork", "Upstream"])
-                popup.selectItem(at: (i == 0 ? s.upstreamPurr : s.upstreamGamepad) ? 1 : 0)
+                if i == 0 { popup.addItem(withTitle: tr("Fork · 呼吸停顿", "Fork with pauses", "Fork с паузами")) }
+                popup.selectItem(at: i == 0 ? s.purrSelection : (s.upstreamGamepad ? 1 : 0))
                 popup.tag = i
                 popup.target = self
                 popup.action = #selector(onComparisonSelected(_:))
@@ -3044,7 +3045,7 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
     @objc private func onComparisonSelected(_ sender: NSPopUpButton) {
         let upstream = sender.indexOfSelectedItem == 1
         if sender.tag == 0 {
-            CatSettings.shared.upstreamPurr = upstream
+            CatSettings.shared.purrSelection = sender.indexOfSelectedItem
             onPurrChanged?()
         } else {
             CatSettings.shared.upstreamGamepad = upstream
@@ -3057,8 +3058,8 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if sender.tag == 2 { onPreviewPurr?(); return }
         let upstream = sender.tag == 1
         CatSettings.shared.upstreamGamepad = upstream
-        if CatSettings.shared.upstreamPurr != upstream {
-            CatSettings.shared.upstreamPurr = upstream
+        if CatSettings.shared.purrSelection != sender.tag {
+            CatSettings.shared.purrSelection = sender.tag
             onPurrChanged?()
         }
         onSettingsChanged?()

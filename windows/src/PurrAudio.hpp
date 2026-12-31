@@ -21,7 +21,12 @@ public:
     PurrAudio& operator=(const PurrAudio&) = delete;
     ~PurrAudio() { stop(); }
 
-    void update(float requestedLevel, bool enabled, float dt) {
+    void update(float requestedLevel, bool enabled, float dt, bool pauses) {
+        if (pauses != pauses_) {
+            stop();
+            loop_.clear();
+            pauses_ = pauses;
+        }
         const float target = enabled ? std::clamp(requestedLevel, 0.0f, 1.0f) : 0.0f;
         targetLevel_.store(target, std::memory_order_relaxed);
         if (!device_ && target > 0.015f) start();
@@ -49,6 +54,7 @@ private:
     HANDLE bufferEvent_ = nullptr;
     std::array<AudioBuffer, 4> buffers_;
     std::vector<float> loop_;
+    bool pauses_ = false;
     size_t cursor_ = 0;
     float currentLevel_ = 0.0f;
     float silentSeconds_ = 0.0f;
@@ -58,7 +64,7 @@ private:
 
     void start() {
         if (device_) return;
-        if (loop_.empty()) loop_ = KuroCatPurr::makeLoop();
+        if (loop_.empty()) loop_ = KuroCatPurr::makeLoop(pauses_);
         bufferEvent_ = CreateEventW(nullptr, FALSE, FALSE, nullptr);
         if (!bufferEvent_) return;
 

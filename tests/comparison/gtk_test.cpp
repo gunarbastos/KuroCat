@@ -33,16 +33,19 @@ int main(int argc, char** argv) {
     showSettingsWindow();
     auto& controls = app.comparisonControls;
     assert(controls.size() == 6);
-    auto verify = [&](int mask) {
+    auto verify = [&](int mask, bool paused = false) {
         CatSettings saved;
         saved.load();
         for (size_t i = 0; i < controls.size(); ++i) {
             const bool expected = mask & (1 << i);
             const auto& control = controls[i];
-            assert(gtk_combo_box_get_active(GTK_COMBO_BOX(control.first)) == expected);
+            const int index = (i == 0 && paused) ? 2 : int(expected);
+            assert(gtk_combo_box_get_active(GTK_COMBO_BOX(control.first)) == index);
             assert(app.settings.comparison.*control.second == expected);
             assert(saved.comparison.*control.second == expected);
         }
+        assert(saved.comparison.forkPurrPauses == paused);
+        assert(app.settings.comparison.forkPurrPauses == paused);
         assert(saved.keyboardForm == KeyboardForm::Advantage360 && saved.combineControllerKeyboard);
         assert(saved.suppressAutoUpdatePrompt && saved.virtualDesktopId == "test-desktop");
         assert(saved.keySoundVolume == 35 && saved.purrMode == 2 && saved.purrSound);
@@ -68,10 +71,10 @@ int main(int argc, char** argv) {
         gtk_combo_box_set_active(GTK_COMBO_BOX(controls[i].first), 0);
         verify(0);
     }
-    // Walk every combination, changing one setting at a time (Gray code).
+    // Walk the original binary choices, changing one setting at a time (Gray code).
     int previous = 0;
     for (int n = 1; n <= 64; ++n) {
-        const int mask = (n ^ (n >> 1)) & 63;
+        const int mask = n == 64 ? 0 : (n ^ (n >> 1));
         for (size_t i = 0; i < controls.size(); ++i) {
             if ((previous ^ mask) & (1 << i))
                 gtk_combo_box_set_active(GTK_COMBO_BOX(controls[i].first), (mask >> i) & 1);
@@ -79,11 +82,35 @@ int main(int argc, char** argv) {
         verify(mask);
         previous = mask;
     }
+    // Walk the 32 remaining combinations with the third purr choice.
+    gtk_combo_box_set_active(GTK_COMBO_BOX(controls.front().first), 2);
+    verify(0, true);
+    for (int n = 1; n <= 32; ++n) {
+        const int mask = n == 32 ? 0 : (n ^ (n >> 1)) << 1;
+        for (size_t i = 1; i < controls.size(); ++i) {
+            if ((previous ^ mask) & (1 << i))
+                gtk_combo_box_set_active(GTK_COMBO_BOX(controls[i].first), (mask >> i) & 1);
+        }
+        verify(mask, true);
+        previous = mask;
+    }
+    gtk_widget_destroy(app.settingsWindow);
+    app.settings = CatSettings{};
+    app.settings.load();
+    showSettingsWindow();
+    verify(0, true);
+    stack = gtk_widget_get_ancestor(controls.front().first, GTK_TYPE_STACK);
     auto click = [&](const char* name) {
         GtkWidget* button = findButton(stack, name);
         assert(button);
         gtk_button_clicked(GTK_BUTTON(button));
     };
+    click("Preview purr");
+    assert(app.purrPreviewUntil > nowSeconds());
+    click("Reset to Fork");
+    verify(0);
+    assert(app.purrPreviewUntil == 0);
+    gtk_combo_box_set_active(GTK_COMBO_BOX(controls.front().first), 2);
     click("Reset to Upstream");
     verify(63);
     assert(app.trayIcon);
@@ -106,5 +133,5 @@ int main(int argc, char** argv) {
     assert(!gtk_widget_get_sensitive(app.previewPurrButton));
     gtk_widget_destroy(app.settingsWindow);
     g_app = nullptr;
-    std::puts("PASS: 64 GTK combinations, both resets, reload and unrelated preferences");
+    std::puts("PASS: 96 GTK combinations, both resets, reload and unrelated preferences");
 }

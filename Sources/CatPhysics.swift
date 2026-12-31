@@ -383,6 +383,16 @@ final class CatSettings {
     var upstreamPurr: Bool {
         didSet { UserDefaults.standard.set(upstreamPurr, forKey: "KuroCat.UpstreamPurr") }
     }
+    var forkPurrPauses: Bool {
+        didSet { UserDefaults.standard.set(forkPurrPauses, forKey: "KuroCat.ForkPurrPauses") }
+    }
+    var purrSelection: Int {
+        get { upstreamPurr ? 1 : (forkPurrPauses ? 2 : 0) }
+        set {
+            upstreamPurr = newValue == 1
+            forkPurrPauses = newValue == 2
+        }
+    }
     var upstreamGamepad: Bool {
         didSet { UserDefaults.standard.set(upstreamGamepad, forKey: "KuroCat.UpstreamGamepad") }
     }
@@ -476,6 +486,7 @@ final class CatSettings {
         marqueeMode = KeyboardMarqueeMode(rawValue: d.object(forKey: "KuroCat.MarqueeMode") as? Int ?? 3) ?? .all
         keySoundProfile = max(0, min(4, d.object(forKey: "KuroCat.KeySoundProfile") as? Int ?? 0))
         upstreamPurr = d.bool(forKey: "KuroCat.UpstreamPurr")
+        forkPurrPauses = d.bool(forKey: "KuroCat.ForkPurrPauses")
         upstreamGamepad = d.bool(forKey: "KuroCat.UpstreamGamepad")
         let oldPurr = d.object(forKey: "KuroCat.PurrSound") as? Bool ?? true
         purrMode = max(0, min(2, d.object(forKey: "KuroCat.PurrMode") as? Int ?? (oldPurr ? 1 : 0)))

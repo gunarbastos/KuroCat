@@ -4,6 +4,7 @@ import AVFoundation
 final class PurrAudio {
     private static let sampleRate = 48_000.0
     private static let loopSeconds = 4.0
+    private static let breathSeconds = 2.45
 
     private var engine: AVAudioEngine?
     private var player: AVAudioPlayerNode?
@@ -12,20 +13,30 @@ final class PurrAudio {
     var isStreaming: Bool { player != nil }
 
     static func pettingLevel(head: CGFloat, body: CGFloat) -> Float {
-        let intensity = Float(max(0, min(1, max(head, body))))
-        guard intensity > 0.24 else { return 0 }
-        let normalized = max(0, min(1, (intensity - 0.24) / 0.76))
-        return normalized * normalized * (3 - 2 * normalized)
+        max(0, min(1, (Float(max(head, body)) - 0.10) / 0.55))
     }
 
-    func update(requestedLevel: Float, enabled: Bool, dt rawDt: TimeInterval) {
+    // Match shared/PurrSynth.hpp, including the short fade at the loop seam.
+    private static func breathGain(_ t: Double) -> Double {
+        let phase = t / breathSeconds
+        if phase < 0.46 {
+            return (0.16 + 0.74 * pow(sin(.pi * phase / 0.46), 0.85)) * min(1, t / 0.01)
+        }
+        if phase < 0.52 { return 0.16 }
+        if phase < 0.95 {
+            return 0.16 + 0.84 * pow(sin(.pi * (phase - 0.52) / 0.43), 0.75)
+        }
+        return 0.16 * max(0, min(1, (breathSeconds - t) / 0.01))
+    }
+
+    func update(requestedLevel: Float, enabled: Bool, dt rawDt: TimeInterval, pauses: Bool) {
         let dt = max(0, min(0.25, rawDt))
         let target = enabled ? max(0, min(1, requestedLevel)) : 0
         let response: Float = target > level ? 8.0 : 3.6
         let smoothing = Float(1.0 - Foundation.exp(Double(-response) * dt))
         level += (target - level) * smoothing
 
-        if player == nil && target > 0.015 { start() }
+        if player == nil && target > 0.015 { start(pauses: pauses) }
         guard let player else { return }
         player.volume = level * 0.24
 
@@ -46,10 +57,10 @@ final class PurrAudio {
         silentSeconds = 0
     }
 
-    private func start() {
+    private func start(pauses: Bool) {
         guard player == nil,
               let format = AVAudioFormat(standardFormatWithSampleRate: Self.sampleRate, channels: 1),
-              let buffer = makeLoop(format: format) else { return }
+              let buffer = makeLoop(format: format, pauses: pauses) else { return }
 
         let newEngine = AVAudioEngine()
         let newPlayer = AVAudioPlayerNode()
@@ -70,8 +81,8 @@ final class PurrAudio {
         }
     }
 
-    private func makeLoop(format: AVAudioFormat) -> AVAudioPCMBuffer? {
-        let count = Int(Self.sampleRate * Self.loopSeconds)
+    private func makeLoop(format: AVAudioFormat, pauses: Bool) -> AVAudioPCMBuffer? {
+        let count = Int((Self.sampleRate * (pauses ? Self.breathSeconds : Self.loopSeconds)).rounded())
         guard let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: AVAudioFrameCount(count)),
               let output = buffer.floatChannelData?[0] else { return nil }
         buffer.frameLength = AVAudioFrameCount(count)
@@ -81,7 +92,7 @@ final class PurrAudio {
         for frame in 0..<count {
             let t = Double(frame) / Self.sampleRate
             let pulse = sin(2 * pi * 26.25 * t)
-            let breath = 0.82 + 0.18 * sin(2 * pi * 0.25 * t - 0.7)
+            let breath = pauses ? Self.breathGain(t) : 0.82 + 0.18 * sin(2 * pi * 0.25 * t - 0.7)
             let throat =
                   0.13 * pulse
                 + 0.31 * sin(2 * pi * 52.50 * t + 0.18)

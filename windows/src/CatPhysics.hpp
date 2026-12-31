@@ -149,6 +149,7 @@ struct CatSettings {
         showKeyLegends   = readDword(L"ShowKeyLegends", 1) != 0;
         footEasterEgg    = readDword(L"FootEasterEgg", 1) != 0;
         tailEasterEgg    = readDword(L"TailEasterEgg", 1) != 0;
+        comparison.forkPurrPauses = readDword(L"ForkPurrPauses", 0) == 1;
         comparison.upstreamPurr = readDword(L"UpstreamPurr", 0) == 1;
         comparison.upstreamGamepad = readDword(L"UpstreamGamepad", 0) == 1;
         combineControllerKeyboard = readDword(L"CombineControllerKeyboard", 0) != 0;
@@ -304,6 +305,7 @@ struct CatSettings {
         writeDword(L"ShowKeyLegends", showKeyLegends ? 1 : 0);
         writeDword(L"FootEasterEgg", footEasterEgg ? 1 : 0);
         writeDword(L"TailEasterEgg", tailEasterEgg ? 1 : 0);
+        writeDword(L"ForkPurrPauses", comparison.forkPurrPauses ? 1 : 0);
         writeDword(L"UpstreamPurr", comparison.upstreamPurr ? 1 : 0);
         writeDword(L"UpstreamGamepad", comparison.upstreamGamepad ? 1 : 0);
         writeDword(L"CombineControllerKeyboard", combineControllerKeyboard ? 1 : 0);

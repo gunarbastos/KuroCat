@@ -19,7 +19,12 @@ public:
     PurrAudio& operator=(const PurrAudio&) = delete;
     ~PurrAudio() { stopImmediately(); }
 
-    void update(float requestedLevel, bool enabled, float dt) {
+    void update(float requestedLevel, bool enabled, float dt, bool pauses) {
+        if (pauses != pauses_) {
+            stop();
+            loop_.clear();
+            pauses_ = pauses;
+        }
         dt = std::clamp(dt, 0.0f, 0.25f);
         retryAfterSeconds_ = std::max(0.0f, retryAfterSeconds_ - dt);
         const float target = enabled ? std::clamp(requestedLevel, 0.0f, 1.0f) : 0.0f;
@@ -52,6 +57,7 @@ private:
     GstElement* volume_ = nullptr;
     GstElement* sink_ = nullptr;
     std::vector<float> loop_;
+    bool pauses_ = false;
     std::atomic<size_t> cursor_{0};
     std::atomic<guint64> framesPushed_{0};
     float level_ = 0.0f;
@@ -79,7 +85,7 @@ private:
 
     void start() {
         if (!initializeGStreamer()) return;
-        if (loop_.empty()) loop_ = KuroCatPurr::makeLoop();
+        if (loop_.empty()) loop_ = KuroCatPurr::makeLoop(pauses_);
 
         source_ = gst_element_factory_make("appsrc", "purr-source");
         GstElement* convert = gst_element_factory_make("audioconvert", "purr-convert");

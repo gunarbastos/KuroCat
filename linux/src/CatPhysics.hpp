@@ -142,6 +142,7 @@ struct CatSettings {
                 else if (k == "showKeyLegends") showKeyLegends = (std::stoi(v) != 0);
                 else if (k == "footEasterEgg") footEasterEgg = (std::stoi(v) != 0);
                 else if (k == "tailEasterEgg") tailEasterEgg = (std::stoi(v) != 0);
+                else if (k == "forkPurrPauses") comparison.forkPurrPauses = (v == "1");
                 else if (k == "upstreamPurr") comparison.upstreamPurr = (v == "1");
                 else if (k == "upstreamGamepad") comparison.upstreamGamepad = (v == "1");
                 else if (k == "upstreamCursor") comparison.upstreamCursor = (v == "1");
@@ -234,6 +235,7 @@ struct CatSettings {
           << "showKeyLegends=" << (showKeyLegends ? 1 : 0) << "\n"
           << "footEasterEgg=" << (footEasterEgg ? 1 : 0) << "\n"
           << "tailEasterEgg=" << (tailEasterEgg ? 1 : 0) << "\n"
+          << "forkPurrPauses=" << int(comparison.forkPurrPauses) << "\n"
           << "upstreamPurr=" << int(comparison.upstreamPurr) << "\n"
           << "upstreamGamepad=" << int(comparison.upstreamGamepad) << "\n"
           << "upstreamCursor=" << int(comparison.upstreamCursor) << "\n"

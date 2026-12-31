@@ -4470,7 +4470,7 @@ void rebuildCombosAndSync(AppState& app) {
     SendMessageW(GetDlgItem(hwnd, ID_TABLET_COMBO), CB_SETCURSEL, (WPARAM)app.settings.tabletMode, 0);
     SendMessageW(GetDlgItem(hwnd, ID_KEY_SOUND_COMBO), CB_SETCURSEL, (WPARAM)app.settings.keySoundProfile, 0);
     setChk(ID_CHK_COMBINE_CONTROLLER, app.settings.combineControllerKeyboard);
-    SendMessageW(GetDlgItem(hwnd, ID_COMPARE_PURR), CB_SETCURSEL, app.settings.comparison.upstreamPurr, 0);
+    SendMessageW(GetDlgItem(hwnd, ID_COMPARE_PURR), CB_SETCURSEL, app.settings.comparison.purrSelection(), 0);
     SendMessageW(GetDlgItem(hwnd, ID_COMPARE_GAMEPAD), CB_SETCURSEL, app.settings.comparison.upstreamGamepad, 0);
     HWND purrCb = GetDlgItem(hwnd, ID_PURR_MODE_COMBO);
     SendMessageW(purrCb, CB_RESETCONTENT, 0, 0);
@@ -4505,7 +4505,7 @@ void refreshSettingsWindow(AppState& app) {
 }
 
 void applyComparison(AppState& app, ImplementationComparison next) {
-    if (next.upstreamPurr != app.settings.comparison.upstreamPurr) {
+    if (next.purrSelection() != app.settings.comparison.purrSelection()) {
         app.silencePurr();
         app.keySound.configurePurr(next.upstreamPurr ? app.settings.purrMode : 0, app.settings.keySoundVolume);
     }
@@ -5099,7 +5099,7 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                     }
                 } else if (id == ID_COMPARE_PURR || id == ID_COMPARE_GAMEPAD) {
                     auto next = app->settings.comparison;
-                    if (id == ID_COMPARE_PURR) next.upstreamPurr = sel == 1;
+                    if (id == ID_COMPARE_PURR) next.selectPurr(sel);
                     else next.upstreamGamepad = sel == 1;
                     applyComparison(*app, next);
                 } else if (id == ID_PURR_MODE_COMBO && sel >= 0 && sel <= 2) {
@@ -5727,6 +5727,8 @@ void showSettingsWindow(AppState& app) {
             HWND combo = addTabCtrl(3, L"COMBOBOX", L"", CBS_DROPDOWNLIST | WS_TABSTOP, 260, row, 220, 100, id);
             SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)L"Fork");
             SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)L"Upstream");
+            if (id == ID_COMPARE_PURR)
+                SendMessageW(combo, CB_ADDSTRING, 0, (LPARAM)tr(L"Fork · 呼吸停顿", L"Fork with pauses", L"Fork с паузами"));
         };
         choice(ID_COMPARE_PURR, tr(L"呼噜声", L"Purring", L"Мурлыканье"), 128);
         choice(ID_COMPARE_GAMEPAD, tr(L"手柄选择", L"Gamepad selection", L"Выбор геймпада"), 174);
@@ -7439,10 +7441,12 @@ void tickAndRender(AppState& app) {
                                     app.physics.scruffDizzyIntensity.value,
                                     effUx.suppressPurr);
     } else {
-        const float level = now < app.purrPreviewUntil ? 1.0f :
+        const bool preview = now < app.purrPreviewUntil;
+        const float level = preview ? 1.0f :
             KuroCatPurr::pettingLevel(app.physics.petHeadIntensity, app.physics.petBodyIntensity);
         app.purrAudio.update(level * (app.settings.keySoundVolume / 60.0f),
-                             app.settings.purrSound && !effUx.suppressPurr, dt);
+                             app.settings.purrSound && (preview || !effUx.suppressPurr), dt,
+                             app.settings.comparison.forkPurrPauses);
     }
     if (!physicsLooksSane(app.physics)) {
         // A single non-finite value would otherwise make every later frame draw nothing (the cat

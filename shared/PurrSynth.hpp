@@ -10,25 +10,38 @@ constexpr int SampleRate = 48000;
 constexpr float LoopSeconds = 4.0f;
 
 inline float pettingLevel(float headIntensity, float bodyIntensity) {
-    const float intensity = std::clamp(std::max(headIntensity, bodyIntensity), 0.0f, 1.0f);
-    if (intensity <= 0.24f) return 0.0f;
-    const float normalized = std::clamp((intensity - 0.24f) / 0.76f, 0.0f, 1.0f);
-    return normalized * normalized * (3.0f - 2.0f * normalized);
+    // Match the petting response in keysound::purrTargetLevel, including short strokes.
+    return std::clamp((std::max(headIntensity, bodyIntensity) - 0.10f) / 0.55f, 0.0f, 1.0f);
+}
+
+// Upstream's inhale, brief turn and deeper exhale, applied to the fork's own harmonics.
+// Fade the ends of this shorter cycle to zero because the partials no longer wrap in phase.
+constexpr double BreathSeconds = 2.45;
+inline double breathGain(double t) {
+    constexpr double pi = 3.14159265358979323846;
+    const double phase = t / BreathSeconds;
+    if (phase < 0.46)
+        return (0.16 + 0.74 * std::pow(std::sin(pi * phase / 0.46), 0.85)) * std::min(1.0, t / 0.01);
+    if (phase < 0.52) return 0.16;
+    if (phase < 0.95)
+        return 0.16 + 0.84 * std::pow(std::sin(pi * (phase - 0.52) / 0.43), 0.75);
+    return 0.16 * std::clamp((BreathSeconds - t) / 0.01, 0.0, 1.0);
 }
 
 // A seamless procedural loop tuned against a private real-cat reference recording.  The 26.25 Hz
 // pulse, low harmonics and slow breathing envelope reproduce the shape of a natural purr without
 // shipping or deriving samples from that recording.
-inline std::vector<float> makeLoop(int sampleRate = SampleRate, float seconds = LoopSeconds) {
+inline std::vector<float> makeLoop(bool pauses = false) {
+    const double seconds = pauses ? BreathSeconds : LoopSeconds;
     constexpr double pi = 3.14159265358979323846;
-    const int frameCount = std::max(1, (int)std::lround((double)sampleRate * seconds));
+    const int frameCount = std::max(1, (int)std::lround(SampleRate * seconds));
     std::vector<float> samples((size_t)frameCount);
     float peak = 0.0f;
 
     for (int frame = 0; frame < frameCount; ++frame) {
-        const double t = (double)frame / (double)sampleRate;
+        const double t = (double)frame / SampleRate;
         const double pulse = std::sin(2.0 * pi * 26.25 * t);
-        const double breath = 0.82 + 0.18 * std::sin(2.0 * pi * 0.25 * t - 0.7);
+        const double breath = pauses ? breathGain(t) : 0.82 + 0.18 * std::sin(2.0 * pi * 0.25 * t - 0.7);
         const double throat =
               0.13 * pulse
             + 0.31 * std::sin(2.0 * pi * 52.50 * t + 0.18)
