@@ -59,23 +59,37 @@ final class InputEngine {
     private(set) var penPressure: CGFloat = 0.0
     private(set) var isPenInProximity = false
     private var tabletHardwareDevices = Set<UInt>()
+    private var tabletHardwareDetectedTime: CFTimeInterval = 0
     private var lastTabletEventTime: CFTimeInterval = 0
     private var lastRegularMouseEventTime: CFTimeInterval = 0
     private var tabletHIDManager: IOHIDManager?
 
+    // Trackpad / mouse presence (drives the trackpad that can replace the mouse)
+    private(set) var isTrackpadPresent = false
+    private(set) var isStandaloneMousePresent = false
+    private var pointerHIDManager: IOHIDManager?
+
     var isTabletConnected: Bool {
-        if !tabletHardwareDevices.isEmpty { return true }
-        guard lastTabletEventTime > 0 else { return false }
         let now = CACurrentMediaTime()
+        if !tabletHardwareDevices.isEmpty {
+            let baseline = lastTabletEventTime > 0
+                ? max(lastTabletEventTime, tabletHardwareDetectedTime)
+                : tabletHardwareDetectedTime
+            if lastRegularMouseEventTime > baseline + 1.2 && (now - baseline) > 1.2 {
+                return false
+            }
+            return true
+        }
+        guard lastTabletEventTime > 0 else { return false }
         let sincePen = now - lastTabletEventTime
-        let timeout: CFTimeInterval = isPenInProximity ? 25.0 : 15.0
+        let timeout: CFTimeInterval = isPenInProximity ? 25.0 : 20.0
         if sincePen >= timeout { return false }
-        // If no external tablet hardware is plugged in and regular mouse/trackpad input resumed, fall back cleanly to mouse
-        if lastRegularMouseEventTime > lastTabletEventTime + 1.2 { return false }
-        return true
+        // Non-whitelisted devices require active pen input strictly newer than regular mouse input.
+        return lastTabletEventTime > lastRegularMouseEventTime
     }
 
     // Stats
+    var suppressStats: (() -> Bool)?
     private(set) var totalKeystrokesToday: Int = 0
     private var recentKeyTimes: [CFTimeInterval] = []
     private var statsDayString: String = ""
@@ -161,6 +175,7 @@ final class InputEngine {
     func start() {
         startLocalFallbackMonitor()
         startTabletHardwareMonitor()
+        startPointerHardwareMonitor()
         refreshPermissions()
         tryStartHID()
         tryStartEventTap()
@@ -252,6 +267,7 @@ final class InputEngine {
         workspaceObservers.removeAll()
         stopHID()
         stopTabletHardwareMonitor()
+        stopPointerHardwareMonitor()
         stopEventTap()
         if let m = localMonitor {
             NSEvent.removeMonitor(m)
@@ -281,8 +297,20 @@ final class InputEngine {
         let dy = loc.y - lastMouseLocation.y
         if dx * dx + dy * dy > 0.16 {
             lastMouseMoveTime = now
+            if !isPenInProximity && (now - lastTabletEventTime) > 0.25 {
+                lastRegularMouseEventTime = now
+            }
             if dt > 0.001 {
-                mouseVelocity = CGVector(dx: dx / dt, dy: dy / dt)
+                var vx = dx / dt
+                var vy = dy / dt
+                let speed = hypot(vx, vy)
+                let maxSampledSpeed: CGFloat = 4500.0
+                if speed > maxSampledSpeed {
+                    let s = maxSampledSpeed / speed
+                    vx *= s
+                    vy *= s
+                }
+                mouseVelocity = CGVector(dx: vx, dy: vy)
             }
         } else if mouseVelocity.dx != 0 || mouseVelocity.dy != 0 {
             let decay = pow(0.82, max(1.0, dt * 60.0))
@@ -347,10 +375,9 @@ final class InputEngine {
                     tapPressedKeys.remove(key)
                     keyDownTimes.removeValue(forKey: key)
                 }
+                // Released silently: onKeyUp is reserved for real releases (it drives the
+                // key-release sound), and a stuck key's real release already went unseen.
                 recomputeUnifiedKeys()
-                for key in stale {
-                    onKeyUp?(key)
-                }
             }
         }
 
@@ -370,15 +397,12 @@ final class InputEngine {
     }
 
     func resetAllKeys() {
-        let prev = activeKeys
+        // Silent reset (no onKeyUp burst): see the stuck-key path above.
         hidPressedKeys.removeAll()
         tapPressedKeys.removeAll()
         keyDownTimes.removeAll()
         pressedOrder.removeAll()
         recomputeUnifiedKeys()
-        for key in prev {
-            onKeyUp?(key)
-        }
         if leftMouseDown { updateMouseButton(0, isDown: false) }
         if rightMouseDown { updateMouseButton(1, isDown: false) }
         if otherMouseDown { updateMouseButton(2, isDown: false) }
@@ -389,12 +413,40 @@ final class InputEngine {
     private static let knownTabletVendorIDs: Set<Int> = [
         0x056A, // Wacom
         0x256C, // Huion / Gaomon
-        0x28BD, // XP-Pen / UGEE / Xencelabs
+        0x28BD, // XP-Pen / UGEE
         0x5543, // UC-Logic / UGEE
         0x2FEB, // Veikk
-        0x2179, // Hanvon
-        0x33F8, // Xencelabs
+        0x0B57, // Hanvon
+        0x2179, // Hanvon (alt VID)
+        0x34A0, // Xencelabs
+        0x33F8, // Xencelabs (alt VID)
         0x2FBB  // Parblo
+    ]
+
+    private static let blacklistedNonTabletVendorIDs: Set<Int> = [
+        // Trackball / gaming mouse / pointing vendors (Issue #173)
+        0x046D, // Logitech
+        0x047D, // Kensington
+        0x056E, // Elecom
+        0x1532, // Razer
+        0x1038, // SteelSeries
+        0x1B1C, // Corsair
+        // Built-in laptop touchpads, touchscreens & Apple trackpads/mice
+        0x05AC, // Apple USB
+        0x004C, // Apple Bluetooth
+        0x1B96, // N-Trig built-in digitizer
+        0x045E, // Microsoft Surface built-in digitizer
+        0x06CB, // Synaptics Precision Touchpad
+        0x04F3, // ELAN laptop touchpad/touchscreen
+        0x0488, // Cirque touchpad
+        0x27C6, // Goodix touchscreen
+        0x222A  // ILI Technology touchscreen
+    ]
+
+    private static let excludedTabletKeywords: [String] = [
+        "trackball", "rollerball", "pointing", "mouse",
+        "touchpad", "trackpad", "touchscreen", "touch screen",
+        "virtual", "sidecar", "remote", "keyboard", "tablet mode"
     ]
 
     private func isDrawingTabletDevice(_ device: IOHIDDevice) -> Bool {
@@ -405,33 +457,24 @@ final class InputEngine {
         let transport = (IOHIDDeviceGetProperty(device, kIOHIDTransportKey as CFString) as? String ?? "").lowercased()
         let product = (IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String ?? "").lowercased()
 
-        // 1. Reject built-in laptop hardware, Apple trackpads/mice (USB 0x05AC & Bluetooth 0x004C), and virtual/residual driver stubs
-        if builtIn || vid == 0x05AC || vid == 0x004C || vid == 0x1B96 { return false }
+        // 1. Reject built-in hardware and blacklisted mouse/trackball/touch vendors
+        if builtIn || Self.blacklistedNonTabletVendorIDs.contains(vid) { return false }
         let isPhysicalExternal = transport == "usb" || transport == "bluetooth" || transport == "bluetoothlowenergy"
         if !isPhysicalExternal { return false }
 
-        // 2. Reject touchpads, touchscreens, virtual displays, remotes, and plain mice/keyboards by product name
-        let excludedKeywords = ["touchpad", "trackpad", "touchscreen", "touch screen", "virtual", "sidecar", "remote", "mouse", "keyboard"]
-        for kw in excludedKeywords where product.contains(kw) { return false }
+        // 2. Reject trackballs, pointing devices, mice, touchpads, touchscreens, keyboards & virtual stubs
+        for kw in Self.excludedTabletKeywords where product.contains(kw) { return false }
 
-        // 3. Dedicated graphics tablet vendors: must expose a Digitizer (0x0D) or vendor-specific (>= 0xFF00) tablet interface
-        if Self.knownTabletVendorIDs.contains(vid) {
-            return usagePage == kHIDPage_Digitizer || usagePage >= 0xFF00
-        }
-
-        // 4. Other USB/BT vendors: require EXPLICIT Pen usage (0x02) — never generic Digitizer (0x01) / TouchScreen (0x04) / TouchPad (0x05)
-        return usagePage == kHIDPage_Digitizer && usage == kHIDUsage_Dig_Pen
+        // 3. Static hardware enumeration is strictly restricted to whitelisted graphics tablet vendors.
+        // Non-whitelisted composite HID devices must rely on live pen/pressure events instead.
+        guard Self.knownTabletVendorIDs.contains(vid) else { return false }
+        return usagePage == kHIDPage_Digitizer || usagePage >= 0xFF00 || (usagePage == kHIDPage_Digitizer && usage == kHIDUsage_Dig_Pen)
     }
 
     private func startTabletHardwareMonitor() {
         guard tabletHIDManager == nil else { return }
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
-        var matches: [[String: Any]] = [
-            [
-                kIOHIDDeviceUsagePageKey as String: kHIDPage_Digitizer,
-                kIOHIDDeviceUsageKey as String: kHIDUsage_Dig_Pen
-            ]
-        ]
+        var matches: [[String: Any]] = []
         for vid in Self.knownTabletVendorIDs {
             matches.append([kIOHIDVendorIDKey as String: vid])
         }
@@ -441,7 +484,11 @@ final class InputEngine {
             guard let ctx else { return }
             let engine = Unmanaged<InputEngine>.fromOpaque(ctx).takeUnretainedValue()
             if engine.isDrawingTabletDevice(device) {
+                let wasEmpty = engine.tabletHardwareDevices.isEmpty
                 engine.tabletHardwareDevices.insert(UInt(bitPattern: Unmanaged.passUnretained(device).toOpaque()))
+                if wasEmpty {
+                    engine.tabletHardwareDetectedTime = CACurrentMediaTime()
+                }
             }
         }, context)
         IOHIDManagerRegisterDeviceRemovalCallback(manager, { ctx, _, _, device in
@@ -454,8 +501,12 @@ final class InputEngine {
         if res == kIOReturnSuccess {
             tabletHIDManager = manager
             if let set = IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice> {
+                let wasEmpty = tabletHardwareDevices.isEmpty
                 for dev in set where isDrawingTabletDevice(dev) {
                     tabletHardwareDevices.insert(UInt(bitPattern: Unmanaged.passUnretained(dev).toOpaque()))
+                }
+                if wasEmpty && !tabletHardwareDevices.isEmpty {
+                    tabletHardwareDetectedTime = CACurrentMediaTime()
                 }
             }
         } else {
@@ -470,6 +521,92 @@ final class InputEngine {
             tabletHIDManager = nil
         }
         tabletHardwareDevices.removeAll()
+    }
+
+    // MARK: - Trackpad & Mouse Detection (for the trackpad component)
+
+    /// Auto mode shows the trackpad while a trackpad exists and no standalone mouse is plugged in.
+    var isTrackpadConnected: Bool { isTrackpadPresent && !isStandaloneMousePresent }
+
+    private func startPointerHardwareMonitor() {
+        guard pointerHIDManager == nil else { return }
+        let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
+        let matches: [[String: Any]] = [
+            [kIOHIDVendorIDKey as String: 0x004C],   // Apple over Bluetooth (Magic Trackpad)
+            [kIOHIDVendorIDKey as String: 0x05AC],   // Apple over USB
+            [kIOHIDDeviceUsagePageKey as String: kHIDPage_GenericDesktop, kIOHIDDeviceUsageKey as String: kHIDUsage_GD_Mouse],
+            [kIOHIDDeviceUsagePageKey as String: kHIDPage_GenericDesktop, kIOHIDDeviceUsageKey as String: kHIDUsage_GD_Keyboard],
+            [kIOHIDDeviceUsagePageKey as String: kHIDPage_KeyboardOrKeypad]
+        ]
+        IOHIDManagerSetDeviceMatchingMultiple(manager, matches as CFArray)
+        let context = Unmanaged.passUnretained(self).toOpaque()
+        IOHIDManagerRegisterDeviceMatchingCallback(manager, { ctx, _, _, _ in
+            guard let ctx else { return }
+            let engine = Unmanaged<InputEngine>.fromOpaque(ctx).takeUnretainedValue()
+            DispatchQueue.main.async { engine.refreshPointerDevices() }
+        }, context)
+        IOHIDManagerRegisterDeviceRemovalCallback(manager, { ctx, _, _, _ in
+            guard let ctx else { return }
+            let engine = Unmanaged<InputEngine>.fromOpaque(ctx).takeUnretainedValue()
+            DispatchQueue.main.async { engine.refreshPointerDevices() }
+        }, context)
+        IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+        // Deliberately no IOHIDManagerOpen: it fails with kIOReturnNotPermitted until Input Monitoring is
+        // granted, while device matching (all this monitor needs) works without it.
+        pointerHIDManager = manager
+        refreshPointerDevices()
+    }
+
+    private func stopPointerHardwareMonitor() {
+        if let manager = pointerHIDManager {
+            IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+            IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
+            pointerHIDManager = nil
+        }
+        isTrackpadPresent = false
+        isStandaloneMousePresent = false
+    }
+
+    /// Re-derives presence from the matched HID interfaces.
+    /// Interfaces of one physical device share a LocationID; a mouse-style interface only counts as a mouse
+    /// when that device has no keyboard interface (keyboards expose mouse collections for media keys).
+    private func refreshPointerDevices() {
+        guard let manager = pointerHIDManager else { return }
+        let devices = (IOHIDManagerCopyDevices(manager) as? Set<IOHIDDevice>) ?? []
+        let keyboardSites = devices.filter { isKeyboardInterface($0) }.map { hidLocation($0) }
+        var padFound = false
+        var mouseFound = false
+        for device in devices {
+            if isTrackpadDevice(device) {
+                padFound = true
+            } else if hidUsagePage(device) == kHIDPage_GenericDesktop, hidUsage(device) == kHIDUsage_GD_Mouse,
+                      !hidIsBuiltIn(device), !keyboardSites.contains(hidLocation(device)) {
+                mouseFound = true
+            }
+        }
+        isTrackpadPresent = padFound
+        isStandaloneMousePresent = mouseFound
+    }
+
+    private func hidNumber(_ device: IOHIDDevice, _ key: String) -> Int {
+        (IOHIDDeviceGetProperty(device, key as CFString) as? NSNumber)?.intValue ?? 0
+    }
+    private func hidLocation(_ device: IOHIDDevice) -> Int { hidNumber(device, kIOHIDLocationIDKey) }
+    private func hidUsagePage(_ device: IOHIDDevice) -> Int { hidNumber(device, kIOHIDPrimaryUsagePageKey) }
+    private func hidUsage(_ device: IOHIDDevice) -> Int { hidNumber(device, kIOHIDPrimaryUsageKey) }
+    private func hidIsBuiltIn(_ device: IOHIDDevice) -> Bool {
+        (IOHIDDeviceGetProperty(device, kIOHIDBuiltInKey as CFString) as? NSNumber)?.boolValue ?? false
+    }
+    private func isKeyboardInterface(_ device: IOHIDDevice) -> Bool {
+        hidUsagePage(device) == kHIDPage_KeyboardOrKeypad
+            || (hidUsagePage(device) == kHIDPage_GenericDesktop && hidUsage(device) == kHIDUsage_GD_Keyboard)
+    }
+
+    /// Any real pad under the hand: Magic Trackpad, the built-in one, third-party touchpads. Virtual pads excluded.
+    private func isTrackpadDevice(_ device: IOHIDDevice) -> Bool {
+        let product = (IOHIDDeviceGetProperty(device, kIOHIDProductKey as CFString) as? String)?.lowercased() ?? ""
+        guard product.contains("trackpad") || product.contains("touchpad") else { return false }
+        return !product.contains("virtual") && !product.contains("sidecar") && !product.contains("remote")
     }
 
     private func checkTabletEvent(_ event: CGEvent) {
@@ -507,10 +644,7 @@ final class InputEngine {
 
     // MARK: - Layer 1: IOHIDManager (Raw Kernel HID — Best for Games + IME)
 
-    private func tryStartHID() {
-        guard !isHIDActive else { return }
-        guard inputMonitoringAllowed else { return }
-
+    private func makeHIDManager() -> IOHIDManager {
         let manager = IOHIDManagerCreate(kCFAllocatorDefault, IOOptionBits(kIOHIDOptionsTypeNone))
 
         let matches: [[String: Any]] = [
@@ -536,23 +670,32 @@ final class InputEngine {
             let engine = Unmanaged<InputEngine>.fromOpaque(ctx).takeUnretainedValue()
             engine.handleHIDValue(value)
         }, context)
+        return manager
+    }
 
+    private func tryStartHID() {
+        guard !isHIDActive else { return }
+        guard inputMonitoringAllowed else { return }
+
+        // A dropped IOHIDManager never frees its kernel connections, so reuse one.
+        let manager = hidManager ?? makeHIDManager()
+        hidManager = manager
         IOHIDManagerScheduleWithRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
         let openResult = IOHIDManagerOpen(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-        if openResult == kIOReturnSuccess {
-            self.hidManager = manager
+        // Fails if any one device is seized (e.g. by Karabiner) even though the rest opened.
+        if openResult != kIOReturnNotPermitted {
             self.isHIDActive = true
         } else {
             IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
+            IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
             self.isHIDActive = false
         }
     }
 
     private func stopHID() {
-        if let manager = hidManager {
+        if isHIDActive, let manager = hidManager {
             IOHIDManagerUnscheduleFromRunLoop(manager, CFRunLoopGetMain(), CFRunLoopMode.commonModes.rawValue)
             IOHIDManagerClose(manager, IOOptionBits(kIOHIDOptionsTypeNone))
-            hidManager = nil
         }
         isHIDActive = false
         hidPressedKeys.removeAll()
@@ -887,8 +1030,10 @@ final class InputEngine {
             let now = CACurrentMediaTime()
             lastKeyActivityTime = now
             keyDownTimes[key] = now
-            recentKeyTimes.append(now)
-            incrementTodayStats()
+            if suppressStats?() != true {
+                recentKeyTimes.append(now)
+                incrementTodayStats()
+            }
             pressedOrder.removeAll { $0 == key }
             pressedOrder.append(key)
             onKeyDown?(key, nativeCode)

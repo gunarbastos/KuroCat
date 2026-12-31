@@ -4,6 +4,9 @@ import CoreAudio
 import CryptoKit
 import Security
 import GameController
+import Carbon
+import ApplicationServices
+import UniformTypeIdentifiers
 
 final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private enum RenderCadence {
@@ -74,16 +77,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var gamepadActivityClock: UInt64 = 0
     private var gamepadActivitySerial: UInt64 = 0
     private var gamepadPrompt: NSPanel?
+    private var pluginHost: PluginHost?
+    private var pluginManagerWindow: PluginManagerWindowController?
+    private var lastPluginSkinId: String = ""
+    private var lastPluginSkinName: String = ""
+    private var pendingOpenURLs: [URL] = []
     private var gamepadPicker: NSPopUpButton?
     private var gamepadPromptID: String?
     private var postponedGamepads = Set<String>()
     private var musicAudioSustainedSince: CFTimeInterval = 0
+    private var musicLastPlayingSeen: CFTimeInterval = 0
     private var cachedMusicPlaying: Bool = false
     private let musicCheckQueue = DispatchQueue(label: "com.kurocat.musiccheck", qos: .utility)
+    /// Primary headphones signal: system Now Playing. The music-player list below is checked too
+    /// (see pollMusicStateIfNeeded).
+    private let nowPlaying = NowPlayingMonitor()
+    private let musicNotifLock = NSLock()
+    /// Passive player playback state observed from DistributedNotificationCenter (zero permissions):
+    /// key = canonical lowercase bundle ID (e.g. "com.apple.music", "com.spotify.client").
+    private var passivePlayerPlaying: [String: Bool] = [:]
+    private var musicNotifObservers: [NSObjectProtocol] = []
+    private var workspaceMusicObservers: [NSObjectProtocol] = []
     private var lastFullscreenCheckTime: CFTimeInterval = 0
     private var hiddenByFullscreen = false
+    private var isOtherAppFullscreenCached = false
     private var screensAsleep = false
-    private var lastDemoKeyTime: CFTimeInterval = 0
     private var isPetVisible = true
     private var availableUpdateVersion: String?
     private var availableUpdateURL: URL?
@@ -97,19 +115,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private var isHandingOverToNewerCopy = false
     private var modalAlertDepth = 0
     private var isPresentingModalAlert: Bool { modalAlertDepth > 0 }
-    private var dressingRoom: DressingRoomWindowController?
     private var settingsWindow: SettingsWindowController?
-    private var skinManagerWindow: SkinBatchDeleteWindowController?
     private var updatePromptController: UpdatePromptWindowController?
     private let purrAudio = PurrAudio()
-
-    // MARK: - Hourly Announcement
-    private var minuteTimer: Timer?
-    private var lastAnnouncedHour: Int = -1
-
-    private var currentAppVersion: String {
-        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.6.3"
+    private var purrPreviewUntil: CFTimeInterval = 0
+    private func silencePurr() {
+        KeySoundEngine.shared.silencePurr()
+        purrAudio.stop()
+        purrPreviewUntil = 0
     }
+
+    static var currentVersion: String {
+        Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.10.0"
+    }
+
+    private var currentAppVersion: String { Self.currentVersion }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
@@ -146,19 +166,84 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             self?.wakeToActive()
         }
         catView.onDropSkinFiles = { [weak self] urls in
-            for url in urls { self?.importDroppedFile(from: url) }
+            self?.importDroppedURLs(urls)
         }
+        let host = PluginHost(containerView: catView, physics: catView.physics)
+        self.pluginHost = host
+        let initialSkin = CatSettings.shared.activeSkin
+        self.lastSyncedSkinId = initialSkin.id
+        catView.physics.seedSkinSwap(
+            initialSkin,
+            eyeTheme: CatSettings.shared.eyeTheme,
+            overrideSkinIris: CatSettings.shared.overrideSkinIris
+        )
+        self.lastPluginSkinId = initialSkin.id
+        self.lastPluginSkinName = initialSkin.name
+        host.syncCurrentSkin(id: initialSkin.id, name: initialSkin.name)
+        catView.onPluginHover = { [weak self] inside, zone in
+            self?.pluginHost?.onMouseHover(pointerInside: inside, zone: zone)
+        }
+        catView.onLayoutDidChange = { [weak self] in
+            self?.pluginHost?.relayoutOverlays()
+        }
+        catView.hitTestInteractivePlugin = { [weak self] pt in
+            self?.pluginHost?.hitTestInteractiveOverlay(at: pt) ?? false
+        }
+        PluginManager.shared.onChange = { [weak self] in
+            guard let self else { return }
+            self.pluginHost?.syncWithManager()
+            self.pluginManagerWindow?.refresh()
+            self.settingsWindow?.refresh()
+            self.wakeToActive(immediateRedraw: true)
+        }
+        PluginManager.shared.onConfigChange = { [weak self] in
+            guard let self else { return }
+            self.pluginHost?.syncWithManager()
+            self.wakeToActive(immediateRedraw: true)
+        }
+        host.syncWithManager()
 
         // Wire dual-layer InputEngine -> CatPhysics
         let engine = InputEngine.shared
+        engine.suppressStats = { [weak self] in
+            if IsSecureEventInputEnabled() { return true }
+            guard let self else { return false }
+            let now = CACurrentMediaTime()
+            if now - self.lastPasswordFocusCheck >= 0.05 {
+                self.updatePasswordFocus(now: now, minInterval: 0.05)
+            }
+            return self.overlayWindow.catView.physics.passwordFieldFocused
+        }
         engine.onKeyDown = { [weak self] key, nativeCode in
             DispatchQueue.main.async {
                 guard let self else { return }
+                self.updatePasswordFocus(now: CACurrentMediaTime())
+                guard !self.overlayWindow.catView.physics.passwordFieldFocused else {
+                    self.wakeToActive()
+                    return
+                }
                 let label = CatSettings.shared.showKeyBadges ? InputEngine.layoutBadge(for: key, nativeCode: nativeCode) : nil
                 self.overlayWindow.catView.physics.triggerKeyDown(key, badgeLabel: label)
+                if !key.isModifierKey {
+                    self.pluginHost?.onTypingBeat(isLeft: key.prefersLeftPaw, suppressPrivacy: false)
+                }
+                KeySoundEngine.shared.keyDown(wide: KeySoundEngine.isWide(key))
                 self.wakeToActive()
             }
         }
+        engine.onKeyUp = { [weak self] key in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                self.updatePasswordFocus(now: CACurrentMediaTime())
+                guard !self.overlayWindow.catView.physics.passwordFieldFocused else { return }
+                KeySoundEngine.shared.keyUp(wide: KeySoundEngine.isWide(key))
+            }
+        }
+        let unifiedVol = CatSettings.shared.keySoundVolume
+        KeySoundEngine.shared.configure(profile: CatSettings.shared.keySoundProfile,
+                                        volume: unifiedVol)
+        KeySoundEngine.shared.configurePurr(mode: CatSettings.shared.upstreamPurr ? CatSettings.shared.purrMode : 0,
+                                            volume: unifiedVol)
         engine.onMouseClick = { [weak self] button, isDown in
             DispatchQueue.main.async {
                 guard let self else { return }
@@ -166,6 +251,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self.wakeToActive()
             }
         }
+        AXUIElementSetMessagingTimeout(focusedElementQuery, 0.04)
         engine.start()
         NotificationCenter.default.addObserver(self, selector: #selector(gamepadConnectionChanged),
                                                name: .GCControllerDidConnect, object: nil)
@@ -179,9 +265,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             _ = setAutoStartEnabled(true)
         }
         observePowerNotifications()
+        observeMusicPlayerNotifications()
         startRenderLoop()
         startWindowWatchdog()
-        startHourlyAnnouncement()
 
         // Show one-time What's New changelog after an update to a new version
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) { [weak self] in
@@ -195,19 +281,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
             self?.checkForUpdates(manual: false)
         }
+
+        if !pendingOpenURLs.isEmpty {
+            let queued = pendingOpenURLs
+            pendingOpenURLs.removeAll()
+            DispatchQueue.main.async { [weak self] in
+                self?.importDroppedURLs(queued)
+            }
+        }
     }
 
     func applicationWillTerminate(_ notification: Notification) {
         outsideClickMonitors.forEach(NSEvent.removeMonitor)
         outsideClickMonitors.removeAll()
+        let dnc = DistributedNotificationCenter.default()
+        musicNotifObservers.forEach { dnc.removeObserver($0) }
+        musicNotifObservers.removeAll()
+        let wsnc = NSWorkspace.shared.notificationCenter
+        workspaceMusicObservers.forEach { wsnc.removeObserver($0) }
+        workspaceMusicObservers.removeAll()
+        nowPlaying.stop()
+        silencePurr()
+        pluginHost?.teardownAll()
         // Quitting during launch because a newer copy is running: leave its stats alone.
         if isHandingOverToNewerCopy { return }
         renderTimer?.invalidate()
         renderTimer = nil
         renderCadence = .paused
         windowWatchdogTimer?.invalidate()
-        minuteTimer?.invalidate()
-        purrAudio.stop()
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         InputEngine.shared.flushStats()
         InputEngine.shared.stop()
@@ -305,14 +406,15 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     }
 
     @objc private func handleScreenOrSystemSleep() {
+        silencePurr()
         screensAsleep = true
-        purrAudio.stop()
         overlayWindow.catView.physics.gamepad = GamepadPose()
         configureRenderTimer(for: .paused)
     }
 
     @objc private func handleScreenOrSystemWake() {
         screensAsleep = false
+        lastPasswordFocusCheck = -.infinity
         lastFrameTime = CACurrentMediaTime()
         wakeToActive(immediateRedraw: true)
     }
@@ -322,8 +424,24 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         wakeToActive()
     }
 
+    private var lastSyncedSkinId: String = ""
+
     private func wakeToActive(immediateRedraw: Bool = false) {
+        let s = CatSettings.shared
+        let activeSkin = s.activeSkin
+        if !lastSyncedSkinId.isEmpty && lastSyncedSkinId != activeSkin.id {
+            purgeSkinCachesIfNeeded()
+        }
+        lastSyncedSkinId = activeSkin.id
+        overlayWindow?.catView.physics.syncSkinSwap(
+            activeSkin,
+            eyeTheme: s.eyeTheme,
+            overrideSkinIris: s.overrideSkinIris
+        )
         guard isPetVisible, !screensAsleep else { return }
+        if renderCadence != .active {
+            lastFrameTime = CACurrentMediaTime()
+        }
         configureRenderTimer(for: hiddenByFullscreen ? .fullscreenHidden : .active)
         if immediateRedraw && !hiddenByFullscreen {
             overlayWindow?.catView.needsDisplay = true
@@ -350,13 +468,21 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateFullscreenAutoHide(now: CFTimeInterval) -> Bool {
         let s = CatSettings.shared
         let obsBg = (s.obsCaptureMode > 0 && s.obsHideDesktop)
-        if !s.autoHideFullscreen || obsBg {
-            if hiddenByFullscreen {
-                hiddenByFullscreen = false
-                overlayWindow.alphaValue = 1.0
-                lastFrameTime = now
-                overlayWindow.catView.needsDisplay = true
-            }
+        let wantHide = s.autoHideFullscreen && !obsBg
+        let wantPoll = KuroUxBehavior.shouldPollFullscreen(
+            autoHideFullscreen: s.autoHideFullscreen,
+            obsHideDesktop: obsBg,
+            purrMode: s.activePurrMode,
+            autoMutePurrOnMediaOrGame: s.autoMutePurrOnMediaOrGame
+        )
+        if !wantHide && hiddenByFullscreen {
+            hiddenByFullscreen = false
+            overlayWindow.alphaValue = 1.0
+            lastFrameTime = now
+            overlayWindow.catView.needsDisplay = true
+        }
+        if !wantPoll {
+            isOtherAppFullscreenCached = false
             return false
         }
         if now - lastFullscreenCheckTime <= 0.5 || fullscreenCheckInFlight {
@@ -369,13 +495,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             DispatchQueue.main.async { [weak self] in
                 guard let self else { return }
                 self.fullscreenCheckInFlight = false
+                self.isOtherAppFullscreenCached = fs
                 let s = CatSettings.shared
                 let obsBg = (s.obsCaptureMode > 0 && s.obsHideDesktop)
-                guard s.autoHideFullscreen && !obsBg else { return }
+                guard s.autoHideFullscreen && !obsBg else {
+                    if self.hiddenByFullscreen {
+                        self.hiddenByFullscreen = false
+                        self.overlayWindow.alphaValue = 1.0
+                        self.lastFrameTime = CACurrentMediaTime()
+                        self.overlayWindow.catView.needsDisplay = true
+                    }
+                    return
+                }
                 if fs != self.hiddenByFullscreen {
                     self.hiddenByFullscreen = fs
                     self.overlayWindow.alphaValue = fs ? 0.0 : 1.0
                     if fs {
+                        self.silencePurr()
                         self.overlayWindow.ignoresMouseEvents = true
                     } else {
                         self.lastFrameTime = CACurrentMediaTime()
@@ -387,123 +523,302 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         return hiddenByFullscreen
     }
 
-    /// Returns true if any active macOS audio output device (speakers, AirPods/Bluetooth/USB headphones,
-    /// multi-output or virtual device) is currently streaming audio. Works for Apple Music, browsers
-    /// (Bilibili/YouTube/Douyin/etc.), and all local video/music players without needing an app whitelist.
-    private static func isAnyAudioOutputRunning() -> Bool {
-        func deviceHasOutputAndRunning(_ devID: AudioDeviceID) -> Bool {
-            var sSize: UInt32 = 0
-            var sAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyStreamConfiguration,
-                mScope: kAudioObjectPropertyScopeOutput,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            guard AudioObjectGetPropertyDataSize(devID, &sAddr, 0, nil, &sSize) == noErr, sSize > 0 else {
-                return false
-            }
-            let buf = UnsafeMutableRawPointer.allocate(
-                byteCount: Int(sSize),
-                alignment: MemoryLayout<AudioBufferList>.alignment
-            )
-            defer { buf.deallocate() }
-            var outChannels: UInt32 = 0
-            if AudioObjectGetPropertyData(devID, &sAddr, 0, nil, &sSize, buf) == noErr {
-                let abl = UnsafeMutableAudioBufferListPointer(buf.assumingMemoryBound(to: AudioBufferList.self))
-                for b in abl { outChannels += b.mNumberChannels }
-            }
-            guard outChannels > 0 else { return false }
+    /// Fallback music player bundle IDs, lowercase. Browsers are not listed: only Now Playing covers them.
+    /// Source: shared/music-players.json, written here by scripts/gen-music-players.py.
+    private static let fallbackMusicBundleIDs: [String] = [
+        // <music-players:generated>
+        // generated by scripts/gen-music-players.py from shared/music-players.json; edit that file, not this block
+        "com.apple.music",  // Apple Music
+        "com.spotify.client",  // Spotify
+        "com.netease.163music",  // NetEase Cloud Music
+        "com.tencent.qqmusicmac",  // QQ Music
+        "com.soda.music",  // Soda Music
+        "com.github.th-ch.youtube-music",  // YouTube Music (th-ch)
+        "com.tidal.desktop",  // TIDAL
+        "com.deezer.deezer-desktop",  // Deezer
+        "com.qobuz.qobuzdesktop",  // Qobuz
+        "com.amazon.music",  // Amazon Music
+        "cn.toside.music.desktop",  // LX Music
+        "com.electron.yesplaymusic",  // YesPlayMusic
+        "com.listen1.listen1",  // Listen1
+        "com.roon.roon",  // Roon
+        "com.foobar2000.mac",  // foobar2000
+        "org.clementine-player.clementine",  // Clementine
+        "com.coppertino.vox",  // VOX
+        "com.swinsian.swinsian",  // Swinsian
+        "com.colliderli.iina",  // IINA
+        "org.videolan.vlc",  // VLC
+        // </music-players:generated>
+    ]
 
-            var running: UInt32 = 0
-            var runSize = UInt32(MemoryLayout<UInt32>.size)
-            var runAddr = AudioObjectPropertyAddress(
-                mSelector: kAudioDevicePropertyDeviceIsRunningSomewhere,
-                mScope: kAudioObjectPropertyScopeGlobal,
-                mElement: kAudioObjectPropertyElementMain
-            )
-            guard AudioObjectGetPropertyData(devID, &runAddr, 0, nil, &runSize, &running) == noErr else {
-                return false
+    /// Returns the matching canonical fallback-list bundle ID (allowing dot-boundary helper
+    /// subprocesses such as `com.spotify.client.helper`), or nil if not on the list.
+    private static func matchedMusicBundleID(_ rawBundleID: String) -> String? {
+        let bid = rawBundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        guard !bid.isEmpty else { return nil }
+        for entry in fallbackMusicBundleIDs {
+            if bid == entry || bid.hasPrefix(entry + ".") {
+                return entry
             }
-            return running != 0
         }
+        return nil
+    }
 
-        // Enumerate all audio devices so Bluetooth/USB headphones & secondary output devices are always covered
-        var propSize: UInt32 = 0
-        var listAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDevices,
-            mScope: kAudioObjectPropertyScopeGlobal,
-            mElement: kAudioObjectPropertyElementMain
-        )
-        if AudioObjectGetPropertyDataSize(AudioObjectID(kAudioObjectSystemObject), &listAddr, 0, nil, &propSize) == noErr,
-           propSize >= UInt32(MemoryLayout<AudioDeviceID>.size) {
-            let count = Int(propSize) / MemoryLayout<AudioDeviceID>.size
-            var devices = [AudioDeviceID](repeating: AudioDeviceID(kAudioObjectUnknown), count: count)
-            if AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &listAddr, 0, nil, &propSize, &devices) == noErr {
-                for dev in devices where dev != kAudioObjectUnknown {
-                    if deviceHasOutputAndRunning(dev) { return true }
+    private func observeMusicPlayerNotifications() {
+        let dnc = DistributedNotificationCenter.default()
+        let mappings: [(name: String, bundleID: String)] = [
+            ("com.apple.Music.playerInfo", "com.apple.music"),
+            ("com.spotify.client.PlaybackStateChanged", "com.spotify.client"),
+        ]
+        for mapping in mappings {
+            let obs = dnc.addObserver(forName: Notification.Name(mapping.name), object: nil, queue: nil) { [weak self] note in
+                guard let self,
+                      let state = note.userInfo?["Player State"] as? String else { return }
+                let playing: Bool?
+                switch state {
+                case "Playing": playing = true
+                case "Paused", "Stopped": playing = false
+                default: playing = nil
                 }
-                return false
+                guard let isPlaying = playing else { return }
+                self.musicNotifLock.lock()
+                self.passivePlayerPlaying[mapping.bundleID] = isPlaying
+                self.musicNotifLock.unlock()
             }
+            musicNotifObservers.append(obs)
         }
 
-        // Fallback: check default output device directly
-        var devID = AudioObjectID(kAudioObjectUnknown)
-        var devSize = UInt32(MemoryLayout<AudioObjectID>.size)
-        var devAddr = AudioObjectPropertyAddress(
-            mSelector: kAudioHardwarePropertyDefaultOutputDevice,
+        // Clear stale passive state when a music player launches or exits/crashes so an old
+        // "Playing" or "Paused" broadcast never leaks into a newly launched process instance.
+        let wsnc = NSWorkspace.shared.notificationCenter
+        for name in [NSWorkspace.didLaunchApplicationNotification, NSWorkspace.didTerminateApplicationNotification] {
+            let obs = wsnc.addObserver(forName: name, object: nil, queue: nil) { [weak self] note in
+                guard let self,
+                      let app = note.userInfo?[NSWorkspace.applicationUserInfoKey] as? NSRunningApplication,
+                      let bid = app.bundleIdentifier,
+                      let canonical = Self.matchedMusicBundleID(bid) else { return }
+                self.musicNotifLock.lock()
+                self.passivePlayerPlaying.removeValue(forKey: canonical)
+                self.musicNotifLock.unlock()
+            }
+            workspaceMusicObservers.append(obs)
+        }
+    }
+
+    private func passiveStateSnapshot() -> [String: Bool] {
+        musicNotifLock.lock()
+        let snapshot = passivePlayerPlaying
+        musicNotifLock.unlock()
+        // Drop entries whose app has already exited (belt-and-suspenders alongside workspace hooks).
+        var cleaned: [String: Bool] = [:]
+        for (bundleID, isPlaying) in snapshot {
+            let stillRunning = !NSRunningApplication.runningApplications(withBundleIdentifier: bundleID).isEmpty
+            if stillRunning {
+                cleaned[bundleID] = isPlaying
+            }
+        }
+        return cleaned
+    }
+
+    /// Fallback check: is a player from the list actively outputting audio?
+    /// - macOS 14.2+: CoreAudio Process Object API (`prs#` / `ppid` / `pbid` / `piro`) with zero
+    ///   permission prompts, always excluding KuroCat itself and generic non-music apps.
+    /// - macOS 11-14.1: Passive DistributedNotificationCenter state for supported players (Apple
+    ///   Music / Spotify); never falls back to whole-device audio occupancy.
+    private static func isFallbackMusicAppPlaying(passiveStates: [String: Bool]) -> Bool {
+        // CoreAudio Process Object selectors (macOS 14.2+); written as explicit UInt32 fourCCs
+        // so builds remain compatible with older macOS SDKs while probing safely at runtime.
+        let selProcessList: AudioObjectPropertySelector = 0x70727323       // 'prs#'
+        let selProcessPID: AudioObjectPropertySelector = 0x70706964        // 'ppid'
+        let selProcessBundleID: AudioObjectPropertySelector = 0x70626964   // 'pbid'
+        let selProcessRunOut: AudioObjectPropertySelector = 0x7069726F     // 'piro'
+
+        let sysObj = AudioObjectID(kAudioObjectSystemObject)
+        var listAddr = AudioObjectPropertyAddress(
+            mSelector: selProcessList,
             mScope: kAudioObjectPropertyScopeGlobal,
             mElement: kAudioObjectPropertyElementMain
         )
-        guard AudioObjectGetPropertyData(AudioObjectID(kAudioObjectSystemObject), &devAddr, 0, nil, &devSize, &devID) == noErr,
-              devID != kAudioObjectUnknown else {
-            return false
+
+        if AudioObjectHasProperty(sysObj, &listAddr) {
+            var propSize: UInt32 = 0
+            if AudioObjectGetPropertyDataSize(sysObj, &listAddr, 0, nil, &propSize) == noErr,
+               propSize >= UInt32(MemoryLayout<AudioObjectID>.size) {
+                let count = Int(propSize) / MemoryLayout<AudioObjectID>.size
+                var procObjs = [AudioObjectID](repeating: AudioObjectID(kAudioObjectUnknown), count: count)
+                if AudioObjectGetPropertyData(sysObj, &listAddr, 0, nil, &propSize, &procObjs) == noErr {
+                    let actualCount = min(count, Int(propSize) / MemoryLayout<AudioObjectID>.size)
+                    let ownPid = getpid()
+                    let ownBid = (Bundle.main.bundleIdentifier ?? "").lowercased()
+
+                    for idx in 0..<actualCount {
+                        let obj = procObjs[idx]
+                        if obj == AudioObjectID(kAudioObjectUnknown) { continue }
+
+                        var runOut: UInt32 = 0
+                        var runSize = UInt32(MemoryLayout<UInt32>.size)
+                        var runAddr = AudioObjectPropertyAddress(
+                            mSelector: selProcessRunOut,
+                            mScope: kAudioObjectPropertyScopeGlobal,
+                            mElement: kAudioObjectPropertyElementMain
+                        )
+                        guard AudioObjectHasProperty(obj, &runAddr),
+                              AudioObjectGetPropertyData(obj, &runAddr, 0, nil, &runSize, &runOut) == noErr,
+                              runOut != 0 else {
+                            continue
+                        }
+
+                        var pid: pid_t = 0
+                        var pidSize = UInt32(MemoryLayout<pid_t>.size)
+                        var pidAddr = AudioObjectPropertyAddress(
+                            mSelector: selProcessPID,
+                            mScope: kAudioObjectPropertyScopeGlobal,
+                            mElement: kAudioObjectPropertyElementMain
+                        )
+                        if AudioObjectHasProperty(obj, &pidAddr),
+                           AudioObjectGetPropertyData(obj, &pidAddr, 0, nil, &pidSize, &pid) == noErr {
+                            if pid <= 0 || pid == ownPid { continue }
+                        }
+
+                        var bid = ""
+                        var bidAddr = AudioObjectPropertyAddress(
+                            mSelector: selProcessBundleID,
+                            mScope: kAudioObjectPropertyScopeGlobal,
+                            mElement: kAudioObjectPropertyElementMain
+                        )
+                        if AudioObjectHasProperty(obj, &bidAddr) {
+                            var cfBid: Unmanaged<CFString>? = nil
+                            var bidSize = UInt32(MemoryLayout<Unmanaged<CFString>?>.size)
+                            if AudioObjectGetPropertyData(obj, &bidAddr, 0, nil, &bidSize, &cfBid) == noErr,
+                               let retained = cfBid {
+                                bid = retained.takeRetainedValue() as String
+                            }
+                        }
+                        if bid.isEmpty && pid > 0 {
+                            bid = NSRunningApplication(processIdentifier: pid)?.bundleIdentifier ?? ""
+                        }
+                        if bid.isEmpty { continue }
+                        if !ownBid.isEmpty && bid.lowercased() == ownBid { continue }
+
+                        if let canonical = matchedMusicBundleID(bid) {
+                            // If passive playback notifications explicitly tell us this player is
+                            // paused/stopped (some players keep an output stream open with silence),
+                            // veto the false positive.
+                            if passiveStates[canonical] == false { continue }
+                            return true
+                        }
+                    }
+                    return false
+                }
+            }
         }
-        return deviceHasOutputAndRunning(devID)
+
+        // macOS 11-14.1 fallback: rely strictly on passive playback notifications from running players.
+        let runningCheckMap: [(canonical: String, bundleID: String)] = [
+            ("com.apple.music", "com.apple.Music"),
+            ("com.spotify.client", "com.spotify.client"),
+        ]
+        for item in runningCheckMap {
+            if passiveStates[item.canonical] == true,
+               !NSRunningApplication.runningApplications(withBundleIdentifier: item.bundleID).isEmpty {
+                return true
+            }
+        }
+        return false
     }
 
     private func pollMusicStateIfNeeded(now: CFTimeInterval) {
-        guard CatSettings.shared.autoHeadphonesOnMusic && !purrAudio.isStreaming else {
-            cachedMusicPlaying = false
-            musicAudioSustainedSince = 0
-            overlayWindow.catView.physics.isMusicPlaying = false
+        let s = CatSettings.shared
+        let needPoll = KuroUxBehavior.shouldPollMusic(
+            autoHeadphonesOnMusic: s.autoHeadphonesOnMusic,
+            purrMode: s.activePurrMode,
+            autoMutePurrOnMediaOrGame: s.autoMutePurrOnMediaOrGame
+        )
+        guard needPoll else {
+            nowPlaying.stop()
+            if cachedMusicPlaying {
+                cachedMusicPlaying = false
+                musicAudioSustainedSince = 0
+                musicLastPlayingSeen = 0
+                overlayWindow.catView.physics.isMusicPlaying = false
+            }
             return
         }
-        if now - lastMusicCheckTime < 1.0 { return }
+        if now - lastMusicCheckTime < 0.9 { return }
         lastMusicCheckTime = now
 
+        nowPlaying.start()
+        let passiveSnapshot = passiveStateSnapshot()
         musicCheckQueue.async { [weak self] in
             guard let self = self else { return }
-            let audioRunning = Self.isAnyAudioOutputRunning()
+            // The list is checked too, as on Windows: Now Playing shows one app at a time (a paused
+            // Safari video can hide a playing Spotify) and reads false while the adapter is starting,
+            // restarting or broken.
+            let mediaPlaying = self.nowPlaying.isPlaying
+                || Self.isFallbackMusicAppPlaying(passiveStates: passiveSnapshot)
             DispatchQueue.main.async {
                 let playing: Bool
-                if audioRunning {
+                if mediaPlaying {
                     if self.musicAudioSustainedSince == 0 {
                         self.musicAudioSustainedSince = now
                     }
-                    // Require >= 1.5s continuous audio output to ignore brief UI/notification dings
-                    playing = (now - self.musicAudioSustainedSince) >= 1.5
+                    self.musicLastPlayingSeen = now
+                    // Brief sustain window avoids transient blips when opening a player.
+                    playing = (now - self.musicAudioSustainedSince) >= 0.8
                 } else {
-                    self.musicAudioSustainedSince = 0
-                    playing = false
+                    if self.cachedMusicPlaying && (now - self.musicLastPlayingSeen) < 1.8 {
+                        // Short grace window so headphones don't blink off between tracks.
+                        playing = true
+                    } else {
+                        self.musicAudioSustainedSince = 0
+                        playing = false
+                    }
                 }
                 self.cachedMusicPlaying = playing
-                self.overlayWindow.catView.physics.isMusicPlaying = playing
+                self.overlayWindow.catView.physics.isMusicPlaying = CatSettings.shared.autoHeadphonesOnMusic ? playing : false
             }
         }
+    }
+
+    private let focusedElementQuery = AXUIElementCreateSystemWide()
+    private var lastPasswordFocusCheck: CFTimeInterval = -.infinity
+
+    private func updatePasswordFocus(now: CFTimeInterval, minInterval: CFTimeInterval = 0.15) {
+        let physics = overlayWindow.catView.physics
+        // Native secure fields can turn on Secure Event Input and withhold key events entirely.
+        if IsSecureEventInputEnabled() {
+            physics.passwordFieldFocused = true
+            lastPasswordFocusCheck = -.infinity
+            return
+        }
+        guard now - lastPasswordFocusCheck >= minInterval else { return }
+        lastPasswordFocusCheck = now
+        var focused: CFTypeRef?
+        var subrole: CFTypeRef?
+        if AXIsProcessTrusted(),
+           AXUIElementCopyAttributeValue(focusedElementQuery, kAXFocusedUIElementAttribute as CFString, &focused) == .success,
+           let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() {
+            let element = unsafeDowncast(focused, to: AXUIElement.self)
+            AXUIElementSetMessagingTimeout(element, 0.04)
+            AXUIElementCopyAttributeValue(element, kAXSubroleAttribute as CFString, &subrole)
+        }
+        physics.passwordFieldFocused = (subrole as? String) == (kAXSecureTextFieldSubrole as String)
     }
 
     private func renderTick() {
         guard isPetVisible, !screensAsleep else {
-            purrAudio.stop()
+            silencePurr()
             configureRenderTimer(for: .paused)
             return
         }
         let now = CACurrentMediaTime()
         if updateFullscreenAutoHide(now: now) {
-            purrAudio.stop()
+            silencePurr()
             configureRenderTimer(for: .fullscreenHidden)
             return
         }
         pollMusicStateIfNeeded(now: now)
+        updatePasswordFocus(now: now)
 
         let dt = CGFloat(now - lastFrameTime)
         lastFrameTime = now
@@ -511,6 +826,20 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let view = overlayWindow.catView
         let physics = view.physics
         let skin = CatSettings.shared.activeSkin
+        if let host = pluginHost, host.hasActiveSessions {
+            host.onPasswordFocusChanged(physics.passwordFieldFocused)
+            if host.needsCapsLockSignal {
+                host.onCapsLockChanged(PluginHost.currentSystemCapsLockState())
+            }
+            if skin.id != lastPluginSkinId {
+                host.onSkinSwapped(fromId: lastPluginSkinId, fromName: lastPluginSkinName, toId: skin.id, toName: skin.name)
+                lastPluginSkinId = skin.id
+                lastPluginSkinName = skin.name
+            }
+        } else {
+            lastPluginSkinId = skin.id
+            lastPluginSkinName = skin.name
+        }
         let wasHoldingGamepad = physics.holdsGamepad
         updateGamepad(physics: physics, now: now, dt: dt, supportsGamepad: skin.supportsGamepad)
         let input = InputEngine.shared
@@ -521,21 +850,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let wasYawning = physics.isYawning
         let wasToastActive = view.toastActive
         physics.step(dt: dt, windowFrameInScreen: physicsFrame)
-        view.updateHoverAndClickThrough()
-        purrAudio.update(
-            requestedLevel: PurrAudio.pettingLevel(head: physics.petHeadIntensity, body: physics.petBodyIntensity),
-            enabled: CatSettings.shared.purrSound,
-            dt: TimeInterval(dt)
+        let sNow = CatSettings.shared
+        let effUx = KuroUxBehavior.resolveEffectiveBehavior(
+            userMouseHold: KuroUxBehavior.clampMouseHoldMode(sNow.mouseHoldMode),
+            userLockGazeCenter: sNow.lockGazeCenter,
+            gameModeActive: sNow.gameMode,
+            autoMutePurrOnMediaOrGame: sNow.autoMutePurrOnMediaOrGame,
+            isMediaPlaying: cachedMusicPlaying,
+            isFullscreenApp: isOtherAppFullscreenCached || hiddenByFullscreen
         )
+        if sNow.upstreamPurr {
+            KeySoundEngine.shared.updatePurrMood(
+                petIntensity: Float(max(physics.petHeadIntensity, physics.petBodyIntensity)),
+                sleepiness: Float(physics.sleepiness),
+                lieIntensity: Float(physics.lieIntensity.value),
+                angerIntensity: Float(physics.angerIntensity.value),
+                dizzyIntensity: Float(physics.dizzyIntensity.value),
+                scruffDizzyIntensity: Float(physics.scruffDizzyIntensity.value),
+                suppressed: effUx.suppressPurr
+            )
+        } else {
+            let level: Float = now < purrPreviewUntil ? 1 :
+                PurrAudio.pettingLevel(head: physics.petHeadIntensity, body: physics.petBodyIntensity)
+            purrAudio.update(requestedLevel: level * Float(sNow.keySoundVolume) / 60,
+                             enabled: sNow.purrSound && !effUx.suppressPurr, dt: TimeInterval(dt))
+        }
+        view.updateHoverAndClickThrough()
         view.tickToast(dt: dt)
 
-        let lastDirectInput = max(input.lastKeyActivityTime, input.lastMouseClickTime, lastDemoKeyTime)
+        let lastDirectInput = max(input.lastKeyActivityTime, input.lastMouseClickTime)
         let mouseMoving = now - input.lastMouseMoveTime < 0.12
         let mouseStartedMoving = mouseMoving && now - previousMouseMoveTime >= 0.12
-        let mouseNearPet = mouseMoving && windowFrame.insetBy(dx: -24, dy: -24).contains(input.lastMouseLocation)
+        let obsHidden = (CatSettings.shared.obsCaptureMode > 0 && CatSettings.shared.obsHideDesktop)
+        let mouseNearPet = !obsHidden && mouseMoving && windowFrame.insetBy(dx: -24, dy: -24).contains(input.lastMouseLocation)
         let isAsleep = physics.sleepiness >= 0.95
         let hasActiveSparkles = physics.sparkles.contains { !$0.isSleepZ }
         let hasMotion = hasActiveSparkles || !physics.floatingKeycaps.isEmpty
+            || physics.isSkinSwapping
             || !physics.keyGlow.isEmpty || !physics.tabletTrail.isEmpty
             || physics.kbSparkTimer > 0.005
             || physics.petHeadIntensity > 0.02 || physics.petBodyIntensity > 0.02
@@ -551,12 +902,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             || physics.angerIntensity.value > 0.02 || physics.dizzyIntensity.value > 0.02
             || physics.scruffDizzyIntensity.value > 0.02 || physics.mousePressMiddle.value > 0.02
             || wasYawning || physics.isYawning
+            || abs(physics.pluginOpacity - physics.pluginOpacityTarget) > 0.004
+            || abs(physics.pluginFrontPawCoverProgress - ((physics.pluginPrivacyCover && (physics.pluginPrivacyStyle == 1 || physics.pluginPrivacyStyle == 2)) ? 1.0 : 0.0)) > 0.004
             || (!isAsleep && (wasBlinking || physics.isBlinking || physics.musicIntensity > 0.01))
         let isActive = now - lastDirectInput < 0.8 || !input.activeKeys.isEmpty || physics.gamepad.keys != 0
             || mouseStartedMoving || mouseNearPet
             || input.leftMouseDown || input.rightMouseDown || input.otherMouseDown
             || view.isDraggingOrResizing || hasMotion
-            || wasToastActive || view.toastActive  // hourly toast animates at full rate
+            || wasToastActive || view.toastActive  // toast animates at full rate
 
         let desiredCadence: RenderCadence = isActive ? .active : (isAsleep ? .asleep : .idle)
         if desiredCadence != renderCadence {
@@ -599,36 +952,34 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         func tr(_ zh: String, _ eng: String, _ ru: String) -> String { L(zh, eng, ru) }
 
-        // Status header
-        let statusPrefix = engine.status.needsAttention ? "⚠️" : "🟢"
-        let statusText = engine.status.localizedDescription
-        let statusItem = NSMenuItem(title: "\(statusPrefix) \(statusText)", action: engine.status.needsAttention ? #selector(openInputMonitoringSettings) : nil, keyEquivalent: "")
-        statusItem.target = self
-        menu.addItem(statusItem)
-
-        if engine.status == .needsPermission {
-            let grantItem = NSMenuItem(title: tr("🔑 前往系统设置开启「输入监控」...", "🔑 Open Input Monitoring Settings...", "🔑 Открыть настройки «Мониторинга ввода»..."), action: #selector(openInputMonitoringSettings), keyEquivalent: "")
-            grantItem.target = self
-            menu.addItem(grantItem)
+        // 1. Merged 1-line Status + Today Stats (or clickable permission-fix item when needed)
+        if engine.status.needsAttention {
+            let statusItem = NSMenuItem(
+                title: "⚠️ \(engine.status.localizedDescription)",
+                action: #selector(openInputMonitoringSettings),
+                keyEquivalent: ""
+            )
+            statusItem.target = self
+            menu.addItem(statusItem)
+        } else {
+            let summaryTitle = L(
+                "🟢 监听中 · 今日 \(engine.totalKeystrokesToday) 键 · KPM \(engine.currentKPM) · 摸猫 \(physics.totalPetSessions)",
+                "🟢 Active · Today \(engine.totalKeystrokesToday) · KPM \(engine.currentKPM) · Pets \(physics.totalPetSessions)",
+                "🟢 Активно · Сегодня \(engine.totalKeystrokesToday) · KPM \(engine.currentKPM) · Погладили \(physics.totalPetSessions)"
+            )
+            let summaryItem = NSMenuItem(title: summaryTitle, action: nil, keyEquivalent: "")
+            summaryItem.isEnabled = false
+            menu.addItem(summaryItem)
         }
-
-        // Live stats
-        let statsTitle = L(
-            "⌨️ 今日击键 \(engine.totalKeystrokesToday)  ·  KPM \(engine.currentKPM)  ·  摸猫 \(physics.totalPetSessions) 次",
-            "⌨️ Today \(engine.totalKeystrokesToday)  ·  KPM \(engine.currentKPM)  ·  Pets \(physics.totalPetSessions)",
-            "⌨️ Сегодня \(engine.totalKeystrokesToday)  ·  KPM \(engine.currentKPM)  ·  Погладили \(physics.totalPetSessions)")
-        let statsItem = NSMenuItem(title: statsTitle, action: nil, keyEquivalent: "")
-        statsItem.isEnabled = false
-        menu.addItem(statsItem)
 
         menu.addItem(.separator())
 
-        // Essential everyday actions only — everything else lives cleanly in the unified Settings window!
+        // 2. Hide / Show Pet
         let visItem = NSMenuItem(title: isPetVisible ? tr("隐藏桌宠", "Hide Pet", "Скрыть питомца") : tr("显示桌宠", "Show Pet", "Показать питомца"), action: #selector(toggleVisibility), keyEquivalent: "")
         visItem.target = self
         menu.addItem(visItem)
 
-        // Quick Cat Skin switcher submenu
+        // 3. Cat Skin submenu (4 built-in + imported + Import / Open Skins Folder / Workshop)
         let coatMenu = NSMenu()
         let library = SkinLibrary.shared
         let customActive = library.skin(id: settings.customSkin) != nil
@@ -652,69 +1003,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
         coatMenu.addItem(.separator())
-        let importItem = NSMenuItem(title: tr("导入皮肤…", "Import Skin…", "Импорт скина…"), action: #selector(showDressingRoom), keyEquivalent: "")
+        let importItem = NSMenuItem(title: tr("导入皮肤…", "Import Skin…", "Импорт скина…"), action: #selector(promptImportSkinFiles), keyEquivalent: "")
         importItem.target = self
         coatMenu.addItem(importItem)
+        let openDirItem = NSMenuItem(title: tr("打开皮肤目录", "Open Skins Folder", "Открыть папку скинов"), action: #selector(openSkinsFolder), keyEquivalent: "")
+        openDirItem.target = self
+        coatMenu.addItem(openDirItem)
         let workshopItem = NSMenuItem(title: tr("打开皮肤工坊…", "Open Skin Workshop…", "Открыть мастерскую скинов…"), action: #selector(openSkinWorkshop), keyEquivalent: "")
         workshopItem.target = self
         coatMenu.addItem(workshopItem)
-        let openDirItem = NSMenuItem(title: tr("打开皮肤文件夹", "Open Skins Folder", "Открыть папку скинов"), action: #selector(openSkinsFolder), keyEquivalent: "")
-        openDirItem.target = self
-        coatMenu.addItem(openDirItem)
-        if !library.skins.isEmpty {
-            coatMenu.addItem(.separator())
-            let renameMenu = NSMenu()
-            for skin in library.skins {
-                let item = NSMenuItem(title: "✏️ " + library.displayName(for: skin), action: #selector(renameCustomSkin(_:)), keyEquivalent: "")
-                item.target = self
-                item.representedObject = skin.id
-                renameMenu.addItem(item)
-            }
-            let renameParent = NSMenuItem(title: tr("✏️ 重命名皮肤…", "✏️ Rename Skin…", "✏️ Переименовать скин…"), action: nil, keyEquivalent: "")
-            renameParent.submenu = renameMenu
-            coatMenu.addItem(renameParent)
 
-            let deleteMenu = NSMenu()
-            for skin in library.skins {
-                let delTitle = "🗑 " + library.displayName(for: skin)
-                let item = NSMenuItem(title: delTitle, action: #selector(deleteCustomSkin(_:)), keyEquivalent: "")
-                item.attributedTitle = NSAttributedString(
-                    string: delTitle,
-                    attributes: [.foregroundColor: NSColor.systemRed, .font: NSFont.menuFont(ofSize: 0)]
-                )
-                item.target = self
-                item.representedObject = skin.id
-                deleteMenu.addItem(item)
-            }
-            let deleteTitle = tr("🗑 删除已导入皮肤…", "🗑 Delete Imported Skin…", "🗑 Удалить импортированный скин…")
-            let deleteParent = NSMenuItem(title: deleteTitle, action: nil, keyEquivalent: "")
-            deleteParent.attributedTitle = NSAttributedString(
-                string: deleteTitle,
-                attributes: [.foregroundColor: NSColor.systemRed, .font: NSFont.boldSystemFont(ofSize: NSFont.systemFontSize)]
-            )
-            deleteParent.submenu = deleteMenu
-            coatMenu.addItem(deleteParent)
-
-            let batchTitle = tr("📦 批量删除皮肤…", "📦 Batch Delete Skins…", "📦 Удалить несколько скинов…")
-            let batchItem = NSMenuItem(title: batchTitle, action: #selector(openSkinManagerWindow), keyEquivalent: "")
-            batchItem.attributedTitle = NSAttributedString(
-                string: batchTitle,
-                attributes: [.foregroundColor: NSColor.systemRed, .font: NSFont.menuFont(ofSize: 0)]
-            )
-            batchItem.target = self
-            coatMenu.addItem(batchItem)
-        }
         let coatParent = NSMenuItem(title: tr("猫咪皮肤 🐱", "Cat Skin 🐱", "Скин кота 🐱"), action: nil, keyEquivalent: "")
         coatParent.submenu = coatMenu
         menu.addItem(coatParent)
 
-        let websiteItem = NSMenuItem(
-            title: tr("🌐 软件官网 (kurocat.cc)", "🌐 Website (kurocat.cc)", "🌐 Сайт (kurocat.cc)"),
-            action: #selector(openWebsite),
+        // 4. Plugins (.kuroplugin v1) submenu
+        let pluginMenu = NSMenu()
+        let installedPlugins = PluginManager.shared.plugins
+        if !installedPlugins.isEmpty {
+            for p in installedPlugins {
+                let item = NSMenuItem(title: p.spec.manifest.localizedName, action: #selector(togglePlugin(_:)), keyEquivalent: "")
+                item.target = self
+                item.representedObject = p.id
+                item.state = p.enabled ? .on : .off
+                pluginMenu.addItem(item)
+            }
+            pluginMenu.addItem(.separator())
+        }
+        let importPluginItem = NSMenuItem(
+            title: tr("导入插件 (.kuroplugin)…", "Import Plugin (.kuroplugin)…", "Импорт плагина (.kuroplugin)…"),
+            action: #selector(importPluginFromPicker),
             keyEquivalent: ""
         )
-        websiteItem.target = self
-        menu.addItem(websiteItem)
+        importPluginItem.target = self
+        pluginMenu.addItem(importPluginItem)
 
         let keyboardFormMenu = NSMenu()
         for (title, form) in [
@@ -731,29 +1053,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         keyboardFormParent.submenu = keyboardFormMenu
         menu.addItem(keyboardFormParent)
 
-        let levelKbItem = NSMenuItem(
-            title: tr("键盘水平摆放（平行屏幕）", "Level Keyboard (Parallel to Screen)", "Ровная клавиатура (параллельно экрану)"),
-            action: #selector(toggleLevelKeyboard),
+        let managePluginsItem = NSMenuItem(
+            title: tr("⚙️ 插件设置与管理…", "⚙️ Plugin Settings…", "⚙️ Настройки плагинов…"),
+            action: #selector(openPluginManagerWindow),
             keyEquivalent: ""
         )
-        levelKbItem.target = self
-        levelKbItem.state = settings.levelKeyboard ? .on : .off
-        menu.addItem(levelKbItem)
+        managePluginsItem.target = self
+        pluginMenu.addItem(managePluginsItem)
 
+        let openPluginsDirItem = NSMenuItem(
+            title: tr("打开插件目录", "Open Plugins Folder", "Открыть папку плагинов"),
+            action: #selector(openPluginsFolder),
+            keyEquivalent: ""
+        )
+        openPluginsDirItem.target = self
+        pluginMenu.addItem(openPluginsDirItem)
+
+        let browseMarketItem = NSMenuItem(
+            title: tr("浏览插件市场…", "Browse Plugin Market…", "Открыть магазин плагинов…"),
+            action: #selector(openPluginMarket),
+            keyEquivalent: ""
+        )
+        browseMarketItem.target = self
+        pluginMenu.addItem(browseMarketItem)
+
+        let pluginParent = NSMenuItem(title: tr("插件 🧩", "Plugins 🧩", "Плагины 🧩"), action: nil, keyEquivalent: "")
+        pluginParent.submenu = pluginMenu
+        menu.addItem(pluginParent)
+
+        // 5. Full Click-Through toggle
+        let clickThroughItem = NSMenuItem(
+            title: tr("完全鼠标穿透（按住 ⌥ 拖动）", "Full Click-Through (Hold ⌥)", "Полностью сквозные клики (зажмите ⌥)"),
+            action: #selector(toggleFullClickThrough),
+            keyEquivalent: ""
+        )
+        clickThroughItem.target = self
+        clickThroughItem.state = settings.fullClickThrough ? .on : .off
+        menu.addItem(clickThroughItem)
+
+        // 6. Settings…
         let settingsItem = NSMenuItem(title: tr("⚙️ 设置…", "⚙️ Settings…", "⚙️ Настройки…"), action: #selector(openSettingsWindow), keyEquivalent: ",")
         settingsItem.target = self
         menu.addItem(settingsItem)
 
         menu.addItem(.separator())
 
-        let changelogItem = NSMenuItem(
-            title: tr("✨ 更新日志 (v\(currentAppVersion))", "✨ What's New (v\(currentAppVersion))", "✨ Что нового (v\(currentAppVersion))"),
-            action: #selector(openChangelog),
-            keyEquivalent: ""
-        )
-        changelogItem.target = self
-        menu.addItem(changelogItem)
-
+        // 7. Check for Updates
         if let ver = availableUpdateVersion {
             let title = isUpdating
                 ? tr("⏳ 正在下载更新 \(ver)...", "⏳ Downloading update \(ver)...", "⏳ Загрузка обновления \(ver)...")
@@ -778,10 +1123,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
         menu.addItem(.separator())
 
-        let relaunchItem = NSMenuItem(title: tr("重启 KuroCat", "Restart KuroCat", "Перезапустить KuroCat"), action: #selector(relaunchApp), keyEquivalent: "")
-        relaunchItem.target = self
-        menu.addItem(relaunchItem)
-
+        // 8. Quit KuroCat
         let quitItem = NSMenuItem(title: tr("退出 KuroCat", "Quit KuroCat", "Выйти из KuroCat"), action: #selector(quitApp), keyEquivalent: "q")
         quitItem.target = self
         menu.addItem(quitItem)
@@ -848,7 +1190,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     private func updateGamepad(physics: CatPhysics, now: CFTimeInterval, dt: CGFloat, supportsGamepad: Bool) {
         let settings = CatSettings.shared
         let controllers = settings.gamepadMode == 4 ? [] : GCController.controllers().filter {
-            ($0.extendedGamepad != nil || $0.microGamepad != nil) && !gamepadBlocked($0)
+            ($0.extendedGamepad != nil || $0.microGamepad != nil) && (settings.upstreamGamepad || !gamepadBlocked($0))
         }
         let online = Set(controllers.map { ObjectIdentifier($0) })
         gamepadActivities = gamepadActivities.filter { online.contains($0.key) }
@@ -863,7 +1205,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         var pad = activeGamepad.flatMap { candidate in controllers.first { $0 === candidate } } ?? controllers.first
         var latest = pad.flatMap { gamepadActivities[ObjectIdentifier($0)]?.order } ?? 0
-        for candidate in controllers {
+        for candidate in controllers where !settings.upstreamGamepad {
             let order = gamepadActivities[ObjectIdentifier(candidate)]?.order ?? 0
             if pad == nil || order > latest { pad = candidate; latest = order }
         }
@@ -967,9 +1309,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     @objc private func openSettingsWindow() {
         if settingsWindow == nil {
             let ctrl = SettingsWindowController()
+            ctrl.onPurrChanged = { [weak self] in
+                self?.silencePurr()
+                let s = CatSettings.shared
+                KeySoundEngine.shared.configurePurr(mode: s.upstreamPurr ? s.purrMode : 0, volume: s.keySoundVolume)
+            }
+            ctrl.onPreviewPurr = { [weak self] in
+                let s = CatSettings.shared
+                if s.upstreamPurr { KeySoundEngine.shared.previewPurr() }
+                else if s.purrSound { self?.purrPreviewUntil = CACurrentMediaTime() + 1.8 }
+                self?.wakeToActive()
+            }
             ctrl.onSettingsChanged = { [weak self] in
-                self?.wakeToActive(immediateRedraw: true)
-                self?.dressingRoom?.refresh()
+                guard let self else { return }
+                let s = CatSettings.shared
+                self.overlayWindow.catView.physics.isMusicPlaying = s.autoHeadphonesOnMusic ? self.cachedMusicPlaying : false
+                self.lastMusicCheckTime = 0
+                self.wakeToActive(immediateRedraw: true)
             }
             ctrl.onScaleChanged = { [weak self] newScale in
                 self?.overlayWindow.applyScale(newScale)
@@ -980,31 +1336,36 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 self?.overlayWindow.resetPosition()
                 self?.wakeToActive(immediateRedraw: true)
             }
-            ctrl.onOpenDressingRoom = { [weak self] in
-                self?.showDressingRoom()
-            }
-            ctrl.onOpenSkinManager = { [weak self] in
-                self?.openSkinManagerWindow()
-            }
-            ctrl.onSkinsDirectoryChanged = { [weak self] in
-                self?.overlayWindow.catView.needsDisplay = true
-                self?.dressingRoom?.refresh()
-                self?.skinManagerWindow?.refresh()
-            }
-            ctrl.onRenameSkin = { [weak self] id in
-                self?.performRenameSkin(id: id)
+            ctrl.onImportSkinFiles = { [weak self] in
+                self?.promptImportSkinFiles()
             }
             ctrl.onDeleteSkin = { [weak self] id in
                 self?.performDeleteSkin(id: id)
             }
+            ctrl.onBatchDeleteSkins = { [weak self] ids in
+                self?.performBatchDeleteSkins(ids: ids) ?? false
+            }
             ctrl.onImportKeyboardSkin = { [weak self] in
                 self?.promptImportKeyboardSkin()
             }
+            ctrl.onDeleteKeyboardSkin = { [weak self] id in
+                self?.performDeleteKeyboardSkin(id: id)
+            }
+            ctrl.onOpenSkinsFolder = { [weak self] in
+                self?.openSkinsFolder()
+            }
+            ctrl.onOpenSkinWorkshop = { [weak self] in
+                self?.openSkinWorkshop()
+            }
+            ctrl.onOpenWebsite = { [weak self] in
+                self?.openWebsite()
+            }
+            ctrl.onOpenGitHub = { [weak self] in
+                self?.openGitHubRepo()
+            }
             ctrl.onApplyWindowLevel = { [weak self] in
                 self?.overlayWindow.applyWindowLevelAndBehavior()
-                self?.dressingRoom?.syncWindowLevel()
                 self?.settingsWindow?.syncWindowLevel()
-                self?.skinManagerWindow?.syncWindowLevel()
                 self?.updatePromptController?.syncWindowLevel()
                 self?.syncWindowTopmost()
             }
@@ -1027,7 +1388,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 _ = self?.setAutoStartEnabled(on)
             }
             ctrl.onLanguageChanged = { [weak self] in
+                self?.pluginHost?.onLocaleChanged()
+                self?.pluginManagerWindow?.refresh()
                 self?.wakeToActive(immediateRedraw: true)
+            }
+            ctrl.onOpenPluginSettings = { [weak self] in
+                self?.openPluginManagerWindow()
             }
             releaseOnClose(ctrl.window) { [weak self] in self?.settingsWindow = nil }
             settingsWindow = ctrl
@@ -1037,14 +1403,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     private func releaseOnClose(_ window: NSWindow?, clear: @escaping () -> Void) {
         guard let window else { return }
-        var token: NSObjectProtocol?
-        token = NotificationCenter.default.addObserver(
+        final class ObserverBox: @unchecked Sendable { var token: NSObjectProtocol? }
+        let box = ObserverBox()
+        box.token = NotificationCenter.default.addObserver(
             forName: NSWindow.willCloseNotification,
             object: window,
             queue: .main
         ) { _ in
-            if let token {
+            if let token = box.token {
                 NotificationCenter.default.removeObserver(token)
+                box.token = nil
             }
             DispatchQueue.main.async {
                 clear()
@@ -1101,40 +1469,23 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
 
     @objc private func toggleVisibility() {
         isPetVisible.toggle()
+        if !isPetVisible { silencePurr() }
         statusItem?.isVisible = true
         if isPetVisible {
             hiddenByFullscreen = false
             lastFrameTime = CACurrentMediaTime()
-            overlayWindow.applyWindowLevelAndBehavior()
-            overlayWindow.orderFrontRegardless()
+            overlayWindow.applyOBSMode()
+            let obsBg = (CatSettings.shared.obsCaptureMode > 0 && CatSettings.shared.obsHideDesktop)
+            if !obsBg {
+                overlayWindow.orderFrontRegardless()
+            }
             wakeToActive(immediateRedraw: true)
             syncWindowTopmost()
         } else {
-            purrAudio.stop()
             configureRenderTimer(for: .paused)
             overlayWindow.orderOut(nil)
         }
         updateStatusItemToolTip()
-    }
-
-    @objc private func selectTabletMode(_ sender: NSMenuItem) {
-        if let mode = sender.representedObject as? Int {
-            CatSettings.shared.tabletMode = mode
-            wakeToActive(immediateRedraw: true)
-        }
-    }
-
-    @objc private func toggleClickThrough() {
-        CatSettings.shared.fullClickThrough.toggle()
-    }
-
-    @objc private func toggleFullScreenOverlay() {
-        CatSettings.shared.fullScreenOverlay.toggle()
-        overlayWindow.applyWindowLevelAndBehavior()
-        dressingRoom?.syncWindowLevel()
-        settingsWindow?.syncWindowLevel()
-        updatePromptController?.syncWindowLevel()
-        syncWindowTopmost()
     }
 
     // MARK: - Topmost Watchdog (Space / App Activation)
@@ -1256,42 +1607,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    @objc private func toggleAutoStart() {
-        _ = setAutoStartEnabled(!isAutoStartEnabled())
-    }
-
-    @objc private func toggleKeyBadges() {
-        CatSettings.shared.showKeyBadges.toggle()
-        wakeToActive(immediateRedraw: true)
-    }
-
-    @objc private func toggleMouseBadges() {
-        CatSettings.shared.showMouseBadges.toggle()
-        wakeToActive(immediateRedraw: true)
-    }
-
-    @objc private func toggleKeyLegends() {
-        CatSettings.shared.showKeyLegends.toggle()
-        wakeToActive(immediateRedraw: true)
-    }
-
-    @objc private func toggleFootEgg() {
-        CatSettings.shared.footEasterEgg.toggle()
-        wakeToActive(immediateRedraw: true)
-    }
-
-    @objc private func toggleTailEgg() {
-        CatSettings.shared.tailEasterEgg.toggle()
-        wakeToActive(immediateRedraw: true)
-    }
-
-    @objc private func toggleKeyboardMarquee() {
-        CatSettings.shared.keyboardMarquee.toggle()
-        wakeToActive(immediateRedraw: true)
-    }
-
-    @objc private func toggleLevelKeyboard() {
-        CatSettings.shared.levelKeyboard.toggle()
+    @objc private func toggleFullClickThrough() {
+        CatSettings.shared.fullClickThrough.toggle()
+        overlayWindow.catView.updateHoverAndClickThrough()
         wakeToActive(immediateRedraw: true)
         settingsWindow?.refresh()
     }
@@ -1302,35 +1620,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         CatSettings.shared.keyboardForm = form
         wakeToActive(immediateRedraw: true)
         settingsWindow?.refresh()
-    }
-
-    @objc private func togglePetInteraction() {
-        CatSettings.shared.petInteraction.toggle()
-    }
-
-    @objc private func selectOBSCaptureMode(_ sender: NSMenuItem) {
-        guard let num = sender.representedObject as? NSNumber else { return }
-        CatSettings.shared.obsCaptureMode = num.intValue
-        if num.intValue == 0 {
-            CatSettings.shared.obsHideDesktop = false
-        }
-        overlayWindow.applyOBSMode()
-        wakeToActive(immediateRedraw: true)
-    }
-
-    @objc private func toggleOBSHideDesktop() {
-        CatSettings.shared.obsHideDesktop.toggle()
-        overlayWindow.applyOBSMode()
-        wakeToActive(immediateRedraw: true)
-    }
-
-    @objc private func toggleAutoHideFullscreen() {
-        CatSettings.shared.autoHideFullscreen.toggle()
-        if !CatSettings.shared.autoHideFullscreen && hiddenByFullscreen {
-            hiddenByFullscreen = false
-            overlayWindow.alphaValue = 1.0
-            wakeToActive(immediateRedraw: true)
-        }
     }
 
     private static func isOtherAppFullscreen() -> Bool {
@@ -1383,19 +1672,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             && window.maxX >= display.maxX - tolerance && window.maxY >= display.maxY - tolerance
     }
 
-    @objc private func selectLanguage(_ sender: NSMenuItem) {
-        guard let code = sender.representedObject as? String else { return }
-        CatSettings.shared.language = code
-        updateStatusItemToolTip()
-        wakeToActive(immediateRedraw: true)
-    }
-
-    @objc private func selectScale(_ sender: NSMenuItem) {
-        guard let num = sender.representedObject as? NSNumber else { return }
-        overlayWindow.applyScale(CGFloat(num.doubleValue))
-        wakeToActive()
-    }
-
     @objc private func selectCoatTheme(_ sender: NSMenuItem) {
         guard let raw = sender.representedObject as? String,
               let coat = CatCoatTheme(rawValue: raw) else { return }
@@ -1415,28 +1691,161 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         purgeSkinCachesIfNeeded()
         wakeToActive(immediateRedraw: true)
-        dressingRoom?.refresh()
         settingsWindow?.refresh()
     }
 
-    // MARK: - Imported skins (换装间)
+    // MARK: - Imported skins
 
-    private static let skinWorkshopURLString = "https://chanke17.github.io/KuroCat-Workshop/"
-    private static let keyboardPlazaURLString = "https://chanke17.github.io/KuroCat-Workshop/#keyboards"
+    private static let skinWorkshopURLString = "https://workshop.kurocat.cc/"
     private static let websiteURLString = "https://kurocat.cc"
 
     func application(_ application: NSApplication, open urls: [URL]) {
-        for url in urls {
-            importDroppedFile(from: url)
+        guard !urls.isEmpty else { return }
+        if overlayWindow == nil {
+            pendingOpenURLs.append(contentsOf: urls)
+            return
+        }
+        importDroppedURLs(urls)
+    }
+
+    private func importSkinQuiet(from url: URL) -> DropItemResult {
+        var res = DropItemResult(kind: .skin, status: .failed, fileName: url.lastPathComponent)
+        do {
+            let id = try SkinLibrary.shared.importFile(url)
+            CatSettings.shared.overrideSkinIris = false
+            CatSettings.shared.customSkin = id
+            let skin = SkinLibrary.shared.skin(id: id)
+            let skinName = skin?.name ?? L("新皮肤", "new skin", "новый скин")
+            var message = L("已换上「\(skinName)」", "Now wearing “\(skinName)”", "Надет скин «\(skinName)»")
+            if let author = skin?.author, !author.isEmpty {
+                message += L("（作者：\(author)）", " (by \(author))", " (автор: \(author))")
+            }
+            if let sk = skin, SkinLibrary.shared.skins.filter({ $0.name == sk.name }).count > 1 {
+                message += L(" · 存在同名皮肤，已附加短编号区分", " · A skin with the same name exists, so a short ID was added", " · Скин с таким именем уже есть, добавлен короткий номер")
+            }
+            res.status = .succeeded
+            res.displayName = skinName
+            res.detail = message
+        } catch {
+            res.status = .failed
+            res.detail = error.localizedDescription
+        }
+        return res
+    }
+
+    private func importKeyboardSkinQuiet(from url: URL) -> DropItemResult {
+        var res = DropItemResult(kind: .keyboard, status: .failed, fileName: url.lastPathComponent)
+        do {
+            let id = try KeyboardSkinLibrary.shared.importFile(url)
+            CatSettings.shared.customKeyboard = id
+            let kb = KeyboardSkinLibrary.shared.skin(id: id)
+            let kbName = kb?.name ?? L("新键盘", "new keyboard", "новая клавиатура")
+            var message = L("已换上键盘皮肤「\(kbName)」", "Now using keyboard skin “\(kbName)”", "Установлен скин клавиатуры «\(kbName)»")
+            if let author = kb?.author, !author.isEmpty {
+                message += L("（作者：\(author)）", " (by \(author))", " (автор: \(author))")
+            }
+            res.status = .succeeded
+            res.displayName = kbName
+            res.detail = message
+        } catch {
+            res.status = .failed
+            res.detail = error.localizedDescription
+        }
+        return res
+    }
+
+    private func importPluginQuiet(from url: URL) -> DropItemResult {
+        var res = DropItemResult(kind: .plugin, status: .failed, fileName: url.lastPathComponent)
+        switch PluginManager.shared.importFileEx(at: url, autoEnable: true) {
+        case .success(let outcome):
+            res.status = (outcome.action == .updated) ? .updated : .succeeded
+            res.displayName = outcome.spec.manifest.localizedName
+            res.previousVersion = outcome.previousVersion
+            res.newVersion = outcome.newVersion
+        case .failure(let err):
+            res.status = .failed
+            res.detail = err.message
+        }
+        return res
+    }
+
+    private func importDroppedURLs(_ urls: [URL]) {
+        guard !urls.isEmpty else { return }
+        let summary = KuroDropRouter.routeBatch(
+            urls: urls,
+            onSkin: { self.importSkinQuiet(from: $0) },
+            onKeyboard: { self.importKeyboardSkinQuiet(from: $0) },
+            onPlugin: { self.importPluginQuiet(from: $0) }
+        )
+
+        if summary.skinCount > 0 || summary.keyboardCount > 0 || summary.pluginInstalledCount > 0 || summary.pluginUpdatedCount > 0 {
+            wakeToActive(immediateRedraw: true)
+            settingsWindow?.refresh()
+            pluginManagerWindow?.refresh()
+        }
+
+        let fb = KuroDropRouter.formatBatchFeedback(summary)
+        guard fb.severity != .silent, !fb.message.isEmpty else { return }
+
+        if fb.shouldShowModal {
+            let alert = NSAlert()
+            alert.alertStyle = .warning
+            alert.messageText = fb.title
+            alert.informativeText = fb.message
+            alert.addButton(withTitle: L("知道了", "OK", "Понятно"))
+            runModalAlert(alert)
+            return
+        }
+
+        overlayWindow?.catView.showToast(text: fb.message)
+    }
+
+    // MARK: - Plugins (.kuroplugin v1)
+
+    @objc private func togglePlugin(_ sender: NSMenuItem) {
+        guard let id = sender.representedObject as? String,
+              let p = PluginManager.shared.plugin(id: id) else { return }
+        PluginManager.shared.setEnabled(id: id, enabled: !p.enabled)
+    }
+
+    @objc private func importPluginFromPicker() {
+        let urls: [URL] = runWithOverlayYielding {
+            let panel = NSOpenPanel()
+            panel.title = L("选择 .kuroplugin 插件文件", "Choose a .kuroplugin File", "Выберите файл плагина .kuroplugin")
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = true
+            if let ut = UTType(filenameExtension: "kuroplugin") {
+                panel.allowedContentTypes = [ut, .json]
+            }
+            NSApp.activate(ignoringOtherApps: true)
+            return panel.runModal() == .OK ? panel.urls : []
+        }
+        if !urls.isEmpty {
+            importDroppedURLs(urls)
         }
     }
 
-    private func importDroppedFile(from url: URL) {
-        if KeyboardSkinSpec.looksLikeKeyboardJSON(url) {
-            importKeyboardSkin(from: url)
-        } else if url.pathExtension.lowercased() == "kurocat" {
-            importSkin(from: url)
+    @objc private func openPluginManagerWindow() {
+        if pluginManagerWindow == nil {
+            let ctrl = PluginManagerWindowController { [weak self] in
+                self?.importPluginFromPicker()
+            }
+            releaseOnClose(ctrl.window) { [weak self] in self?.pluginManagerWindow = nil }
+            pluginManagerWindow = ctrl
         }
+        pluginManagerWindow?.refresh()
+        NSApp.activate(ignoringOtherApps: true)
+        pluginManagerWindow?.showWindow(nil)
+        pluginManagerWindow?.window?.makeKeyAndOrderFront(nil)
+    }
+
+    @objc private func openPluginsFolder() {
+        PluginManager.shared.openPluginsFolder()
+    }
+
+    @objc private func openPluginMarket() {
+        PluginManager.shared.openPluginMarket()
     }
 
     @objc private func openSkinWorkshop() {
@@ -1451,53 +1860,42 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
+    @objc private func openGitHubRepo() {
+        if let url = URL(string: "https://github.com/chanke17/KuroCat") {
+            NSWorkspace.shared.open(url)
+        }
+    }
+
     @objc private func openSkinsFolder() {
         let dir = SkinLibrary.directory
         try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         NSWorkspace.shared.open(dir)
     }
 
-    @objc private func showDressingRoom() {
-        if dressingRoom == nil {
-            let controller = DressingRoomWindowController()
-            controller.onImport = { [weak self] url in self?.importSkin(from: url) }
-            releaseOnClose(controller.window) { [weak self] in self?.dressingRoom = nil }
-            dressingRoom = controller
+    @objc private func promptImportSkinFiles() {
+        let urls: [URL] = runWithOverlayYielding {
+            let panel = NSOpenPanel()
+            panel.title = L(
+                "选择皮肤或插件文件 (.kurocat / .kurokb / .kuroplugin)",
+                "Choose Skin or Plugin Files (.kurocat / .kurokb / .kuroplugin)",
+                "Выберите файлы скинов или плагинов (.kurocat / .kurokb / .kuroplugin)"
+            )
+            panel.canChooseFiles = true
+            panel.canChooseDirectories = false
+            panel.allowsMultipleSelection = true
+            let types = ["kurocat", "kurokb", "kuroplugin"].compactMap { UTType(filenameExtension: $0) }
+            if !types.isEmpty {
+                panel.allowedContentTypes = types + [.json]
+            }
+            panel.level = NSWindow.Level(rawValue: max(
+                Int(CGWindowLevelForKey(.screenSaverWindow)),
+                Int(CGWindowLevelForKey(.popUpMenuWindow)) + 2
+            ))
+            NSApp.activate(ignoringOtherApps: true)
+            return panel.runModal() == .OK ? panel.urls : []
         }
-        dressingRoom?.present()
-    }
-
-    /// Validates and stores a `.kurocat`, then wears it. Invalid files get a Chinese explanation.
-    private func importSkin(from url: URL) {
-        do {
-            let id = try SkinLibrary.shared.importFile(url)
-            CatSettings.shared.overrideSkinIris = false
-            CatSettings.shared.customSkin = id
-            let skin = SkinLibrary.shared.skin(id: id)
-            let skinName = skin?.name ?? L("新皮肤", "new skin", "новый скин")
-            var message = L("已换上「\(skinName)」", "Now wearing “\(skinName)”", "Надет скин «\(skinName)»")
-            if let author = skin?.author, !author.isEmpty { message += L("（作者：\(author)）", " (by \(author))", " (автор: \(author))") }
-            if let sk = skin, SkinLibrary.shared.skins.filter({ $0.name == sk.name }).count > 1 {
-                message += L(" · 存在同名皮肤，已附加短编号区分", " · A skin with the same name exists, so a short ID was added", " · Скин с таким именем уже есть, добавлен короткий номер")
-            }
-            dressingRoom?.setStatus("✓ " + message, kind: 1)
-            wakeToActive(immediateRedraw: true)
-            dressingRoom?.refresh()
-            settingsWindow?.refresh()
-            skinManagerWindow?.refresh()
-        } catch {
-            let reason = error.localizedDescription
-            // With 换装间 open the red status line explains it in place; an alert is only for drops onto the cat.
-            if let room = dressingRoom, room.isVisible {
-                room.setStatus(L("没能导入「\(url.lastPathComponent)」：\(reason)", "Couldn't import “\(url.lastPathComponent)”: \(reason)", "Не удалось импортировать «\(url.lastPathComponent)»: \(reason)"), kind: 2)
-                return
-            }
-            let alert = NSAlert()
-            alert.alertStyle = .warning
-            alert.messageText = L("无法导入这个皮肤", "Couldn't import this skin", "Не удалось импортировать скин")
-            alert.informativeText = L("「\(url.lastPathComponent)」：\(reason)", "“\(url.lastPathComponent)”: \(reason)", "«\(url.lastPathComponent)»: \(reason)")
-            alert.addButton(withTitle: L("知道了", "OK", "Понятно"))
-            runModalAlert(alert)
+        if !urls.isEmpty {
+            importDroppedURLs(urls)
         }
     }
 
@@ -1507,51 +1905,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         CatSettings.shared.customSkin = id
         purgeSkinCachesIfNeeded()
         wakeToActive(immediateRedraw: true)
-        dressingRoom?.refresh()
         settingsWindow?.refresh()
-    }
-
-    @objc private func renameCustomSkin(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        performRenameSkin(id: id)
-    }
-
-    private func performRenameSkin(id: String) {
-        guard let skin = SkinLibrary.shared.skin(id: id) else { return }
-        let alert = NSAlert()
-        alert.messageText = L("重命名皮肤", "Rename Skin", "Переименовать скин")
-        alert.informativeText = L("为「\(skin.name)」输入新的名称（最多 40 字）：", "Enter a new name for “\(skin.name)” (up to 40 characters):", "Новое название для «\(skin.name)» (не больше 40 символов):")
-        alert.addButton(withTitle: L("保存", "Rename", "Сохранить"))
-        alert.addButton(withTitle: L("取消", "Cancel", "Отмена"))
-
-        let input = NSTextField(frame: NSRect(x: 0, y: 0, width: 260, height: 24))
-        input.stringValue = skin.name
-        alert.accessoryView = input
-        alert.window.initialFirstResponder = input
-        guard runModalAlert(alert) == .alertFirstButtonReturn else { return }
-
-        let newName = input.stringValue.trimmingCharacters(in: .whitespacesAndNewlines)
-        if newName.isEmpty || newName == skin.name { return }
-        do {
-            let newId = try SkinLibrary.shared.rename(id: id, newName: newName)
-            if CatSettings.shared.customSkin == id {
-                CatSettings.shared.customSkin = newId
-            }
-            dressingRoom?.refresh()
-            settingsWindow?.refresh()
-            skinManagerWindow?.refresh()
-        } catch {
-            let failed = NSAlert()
-            failed.alertStyle = .warning
-            failed.messageText = L("重命名失败", "Rename Failed", "Не удалось переименовать")
-            failed.informativeText = error.localizedDescription
-            runModalAlert(failed)
-        }
-    }
-
-    @objc private func deleteCustomSkin(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        performDeleteSkin(id: id)
     }
 
     private func performDeleteSkin(id: String) {
@@ -1574,24 +1928,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         if CatSettings.shared.customSkin == id { CatSettings.shared.customSkin = "" }
         wakeToActive(immediateRedraw: true)
-        dressingRoom?.refresh()
         settingsWindow?.refresh()
-        skinManagerWindow?.refresh()
     }
 
-    @objc private func openSkinManagerWindow() {
-        if skinManagerWindow == nil {
-            let ctrl = SkinBatchDeleteWindowController()
-            ctrl.onBatchDelete = { [weak self] ids in
-                self?.performBatchDeleteSkins(ids: ids) ?? false
-            }
-            releaseOnClose(ctrl.window) { [weak self] in self?.skinManagerWindow = nil }
-            skinManagerWindow = ctrl
-        }
-        skinManagerWindow?.present()
-    }
-
-    @discardableResult
     private func performBatchDeleteSkins(ids: [String]) -> Bool {
         let targets = ids.compactMap { SkinLibrary.shared.skin(id: $0) }
         guard !targets.isEmpty else { return false }
@@ -1607,7 +1946,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             "以下 .kurocat 文件会从皮肤文件夹中删除，删除后需重新导入：\n\n",
             "These .kurocat files will be permanently removed from your skins folder:\n\n",
             "Эти файлы .kurocat будут удалены из папки скинов без возможности восстановления:\n\n") + previewNames + extra
-        let delBtn = alert.addButton(withTitle: L("🗑 全部删除 (\(targets.count))", "🗑 Delete \(targets.count)", "🗑 Удалить (\(targets.count))"))
+        let delBtn = alert.addButton(withTitle: L("🗑 删除选中 (\(targets.count))", "🗑 Delete (\(targets.count))", "🗑 Удалить (\(targets.count))"))
         if #available(macOS 11.0, *) { delBtn.hasDestructiveAction = true }
         alert.addButton(withTitle: L("取消", "Cancel", "Отмена"))
         guard runModalAlert(alert) == .alertFirstButtonReturn else { return false }
@@ -1628,36 +1967,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             runModalAlert(failedAlert)
         }
         wakeToActive(immediateRedraw: true)
-        dressingRoom?.refresh()
         settingsWindow?.refresh()
-        skinManagerWindow?.refresh()
         return !result.removed.isEmpty
     }
 
-    @objc private func selectKeyboardTheme(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let theme = KeyboardTheme(rawValue: raw) else { return }
-        CatSettings.shared.customKeyboard = ""
-        CatSettings.shared.keyboardTheme = theme
-        wakeToActive(immediateRedraw: true)
-    }
-
-    @objc private func selectCustomKeyboard(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String else { return }
-        CatSettings.shared.customKeyboard = id
-        wakeToActive(immediateRedraw: true)
-    }
-
-    @objc private func openKeyboardPlaza() {
-        if let url = URL(string: Self.keyboardPlazaURLString) {
-            NSWorkspace.shared.open(url)
+    private func performDeleteKeyboardSkin(id: String) {
+        guard let kb = KeyboardSkinLibrary.shared.skin(id: id) else { return }
+        let alert = NSAlert()
+        alert.alertStyle = .warning
+        alert.messageText = L("删除键盘皮肤「\(kb.name)」？", "Delete keyboard skin “\(kb.name)”?", "Удалить скин клавиатуры «\(kb.name)»?")
+        alert.informativeText = L("会从键盘皮肤文件夹里删除这个文件，删除后需要重新导入。", "The file will be removed from your keyboard skins folder. You'll need to import it again to use it.", "Файл будет удалён из папки скинов клавиатуры. Чтобы снова его использовать, придётся импортировать заново.")
+        let delBtn = alert.addButton(withTitle: L("🗑 删除", "🗑 Delete", "🗑 Удалить"))
+        if #available(macOS 11.0, *) { delBtn.hasDestructiveAction = true }
+        alert.addButton(withTitle: L("取消", "Cancel", "Отмена"))
+        guard runModalAlert(alert) == .alertFirstButtonReturn else { return }
+        if !KeyboardSkinLibrary.shared.remove(id: id) {
+            let failed = NSAlert()
+            let path = KeyboardSkinLibrary.directory.appendingPathComponent("\(id).kurokb").path
+            failed.messageText = L("删除失败", "Delete Failed", "Не удалось удалить")
+            failed.informativeText = L("无法删除 \(path)", "Couldn't delete \(path)", "Не удалось удалить \(path)")
+            runModalAlert(failed)
+            return
         }
-    }
-
-    @objc private func openKeyboardsFolder() {
-        let dir = KeyboardSkinLibrary.directory
-        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-        NSWorkspace.shared.open(dir)
+        if CatSettings.shared.customKeyboard == id { CatSettings.shared.customKeyboard = "" }
+        wakeToActive(immediateRedraw: true)
+        settingsWindow?.refresh()
     }
 
     @objc private func promptImportKeyboardSkin() {
@@ -1688,7 +2022,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             let kbName = kb?.name ?? L("新键盘", "new keyboard", "новая клавиатура")
             var message = L("已换上键盘皮肤「\(kbName)」", "Now using keyboard skin “\(kbName)”", "Установлен скин клавиатуры «\(kbName)»")
             if let author = kb?.author, !author.isEmpty { message += L("（作者：\(author)）", " (by \(author))", " (автор: \(author))") }
-            dressingRoom?.setStatus("✓ " + message, kind: 1)
+            overlayWindow?.catView.showToast(text: message)
             wakeToActive(immediateRedraw: true)
             settingsWindow?.refresh()
         } catch {
@@ -1699,62 +2033,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             alert.addButton(withTitle: L("知道了", "OK", "Понятно"))
             runModalAlert(alert)
         }
-    }
-
-    @objc private func deleteCustomKeyboard(_ sender: NSMenuItem) {
-        guard let id = sender.representedObject as? String, let kb = KeyboardSkinLibrary.shared.skin(id: id) else { return }
-        let alert = NSAlert()
-        alert.messageText = L("删除键盘皮肤「\(kb.name)」？", "Delete keyboard skin “\(kb.name)”?", "Удалить скин клавиатуры «\(kb.name)»?")
-        alert.informativeText = L("会从键盘皮肤文件夹里删除这个文件，删除后需要重新导入。", "The file will be removed from your keyboard skins folder. You'll need to import it again to use it.", "Файл будет удалён из папки скинов клавиатуры. Чтобы снова его использовать, придётся импортировать заново.")
-        alert.addButton(withTitle: L("删除", "Delete", "Удалить"))
-        alert.addButton(withTitle: L("取消", "Cancel", "Отмена"))
-        guard runModalAlert(alert) == .alertFirstButtonReturn else { return }
-        if !KeyboardSkinLibrary.shared.remove(id: id) {
-            let failed = NSAlert()
-            let path = KeyboardSkinLibrary.directory.appendingPathComponent("\(id).kurokb").path
-            failed.messageText = L("删除失败", "Delete Failed", "Не удалось удалить")
-            failed.informativeText = L("无法删除 \(path)", "Couldn't delete \(path)", "Не удалось удалить \(path)")
-            runModalAlert(failed)
-            return
-        }
-        if CatSettings.shared.customKeyboard == id { CatSettings.shared.customKeyboard = "" }
-        wakeToActive(immediateRedraw: true)
-        settingsWindow?.refresh()
-    }
-
-    @objc private func selectEyeTheme(_ sender: NSMenuItem) {
-        guard let raw = sender.representedObject as? String,
-              let theme = EyeColorTheme(rawValue: raw) else { return }
-        CatSettings.shared.overrideSkinIris = true
-        CatSettings.shared.eyeTheme = theme
-        dressingRoom?.refresh()
-        settingsWindow?.refresh()
-        wakeToActive(immediateRedraw: true)
-    }
-
-    @objc private func resetPosition() {
-        overlayWindow.resetPosition()
-    }
-
-    @objc private func runDemoBurst() {
-        let keys: [PhysicalKey] = [.w, .a, .s, .d, .f, .j, .o, .e, .space, .leftShift]
-        wakeToActive()
-        for (idx, k) in keys.enumerated() {
-            DispatchQueue.main.asyncAfter(deadline: .now() + Double(idx) * 0.13) { [weak self] in
-                guard let self else { return }
-                let now = CACurrentMediaTime()
-                self.lastDemoKeyTime = now
-                self.overlayWindow.catView.physics.triggerKeyDown(k, at: now)
-                self.wakeToActive()
-            }
-        }
-    }
-
-    @objc private func testHourlyToast() {
-        let cal = Calendar.current
-        let now = Date()
-        let hour = cal.component(.hour, from: now)
-        showHourlyToast(hour: hour)
     }
 
     @objc private func relaunchApp() {
@@ -1777,7 +2055,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     // Trust model (same as shared/UpdateVerify.hpp on Windows/Linux):
     // * The GitHub Release of chanke17/KuroCat is the only source of truth. The REST API reports a
     //   SHA-256 digest ("digest": "sha256:<hex>") for every release asset.
-    // * The zip may be fetched from GitHub or from the WorkBuddy mirror (faster in mainland China),
+    // * The zip may be fetched from the kurocat.cc mirror (faster in mainland China) or GitHub,
     //   but it is only installed when its SHA-256 matches GitHub's digest AND the extracted app passes
     //   code-signature validation (and, for a signed build, matches this app's designated requirement).
     // * Download locations are rebuilt from constants + the validated tag; URLs inside JSON are ignored.
@@ -1785,10 +2063,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
     //   opens the download page. It never asks for an administrator password.
 
     private static let updatePageURLString = "https://github.com/chanke17/KuroCat/releases/latest"
-    private static let updateMirrorPageURLString = "https://kurocat-download.app.workbuddy.host/?sharecode=JVAABIVZ7L"
-    private static let updateMirrorVersionJSONURLString = "https://kurocat-download.app.workbuddy.host/version.json?sharecode=JVAABIVZ7L"
+    private static let updateMirrorPageURLString = "https://kurocat.cc/download/"
+    private static let updateMirrorVersionJSONURLString = "https://kurocat.cc/download/download-manifest.json"
     private static let githubLatestReleaseAPIURLString = "https://api.github.com/repos/chanke17/KuroCat/releases/latest"
+    private static let githubLatestReleaseWebURLString = "https://github.com/chanke17/KuroCat/releases/latest"
+    private static let sha256SumsFilename = "SHA256SUMS.txt"
     private static let macAssetName = "KuroCat-macOS-universal.zip"
+    private static let maxSha256SumsBytes = 64 * 1024
     private static let maxUpdateDownloadBytes = 256 * 1024 * 1024
 
 
@@ -1796,17 +2077,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         checkForUpdates(manual: true)
     }
 
-    @objc private func openChangelog() {
-        showChangelog()
-    }
-
     private func showChangelog() {
         CatSettings.shared.lastSeenChangelogVersion = currentAppVersion
         let title = L("KuroCat v\(currentAppVersion) 更新日志", "What's New in KuroCat v\(currentAppVersion)", "Что нового в KuroCat v\(currentAppVersion)")
         let message = L(
-            "• 全皮肤手柄模式：除小豆泥、大比格两款特殊造型外，所有内置猫及导入皮肤现均支持手柄模式。缠绕手柄的尾巴复用皮肤自身的底色、渐变、条纹环纹与 v2 贴图，并修正右侧绕至正面的衔接。\n\n• Windows 手柄体验修复：首次连接键位选择窗置顶显示不再被后台窗口遮挡；多手柄/虚拟手柄在线时自动锁定当前实际操作的设备，并补充旧版 XInput 与 HID 报告兼容。\n\n• 抬手渐变爪套平滑过渡：修复渐变手臂皮肤在抬手或抓鼠标时出现水平分割线的问题，与坐姿及拎起态保持一致。\n\n• 比格瞳多姿态细节修正：还原源画左右耳与眼眶方向、拉宽眼距并放大常态头部、补齐睡姿后脚与拎起双后脚，拎起时头部保持稳定且四肢与尾巴围绕根部定点摆动。",
-            "• Gamepad mode for all standard skins: All built-in cats and imported skins (excluding Douni and Beagle) now support gamepad mode. The coiled tail reuses each skin's coat color, gradient, stripes/rings, and v2 tail texture, with a continuous front bridge across the right cheek and bumper.\n\n• Windows gamepad fixes: The first-time layout prompt stays topmost so it won't hide behind games or browsers; active input automatically switches between XInput slots and Raw Input HID devices, with legacy XInput and padded HID report compatibility.\n\n• Smooth paw-cuff gradients: Fixed the hard horizontal seam when reaching or holding the mouse on gradient-arm skins.\n\n• Beagle pose polish: Fixed swapped ears/eyes, widened eye spacing and enlarged sitting head, restored the sleeping hind paw and both lifted hind paws, kept the lifted head steady with root-pivoted limb/tail swings, and added alternating sweat drops when angry.",
-            "• Геймпад для всех обычных скинов: режим геймпада теперь работает на всех встроенных котах и импортированных скинах (кроме особых стилей Douni и Beagle). Обёрнутый вокруг контроллера хвост повторяет окрас, градиент, полосы и v2-текстуру скина, а дуга спереди плавно соединяется с первым витком.\n\n• Исправления геймпада на Windows: окно выбора раскладки при первом подключении теперь отображается поверх окон; ввод автоматически переключается на активный XInput-слот или HID-контроллер.\n\n• Плавный переход градиента лап: устранена резкая горизонтальная граница при поднятии лапки к мыши на скинах с градиентом.\n\n• Доработка поз Бигля: исправлены перепутанные уши и глаза, расширена посадка глаз и увеличена голова, возвращена задняя лапка во сне и обе задние лапки при поднятии с плавным покачиванием от корня."
+            "• 听歌/打游戏自动静音呼噜声：检测到音乐播放或全屏游戏时平滑暂停呼噜白噪音，结束后自动恢复，绝不改动原有呼噜设置（默认开启）。\n\n• 游戏模式联动与行为微调（#93 / #98 / #129）：新增一键「游戏模式」（临时联动静音呼噜 + 始终握鼠标 + 锁定视线居中，退出自动恢复原设置），并开放三态「握鼠标」、四档「自动瞌睡延迟」与「锁定视线居中」。\n\n• 可视化插件设置窗口（#191）：无需手改 JSON，在设置页与插件菜单一键可视化调整所有已装插件参数并实时生效。\n\n• 键盘气泡字号缩放（#191 / #122）：支持 75%–200% 缩放键盘/鼠标/手柄悬浮气泡与字号，小尺寸桌宠下依然清晰易读。",
+            "• Auto-Mute Purr During Music & Games: Smoothly pauses cat purring while music is playing or a fullscreen app/game is active and resumes afterward without altering your saved purr settings (enabled by default).\n\n• Game Mode & Behavior Tweaks (#93 / #98 / #129): Added one-click Game Mode (temporarily mutes purr + always holds mouse + locks gaze center, restoring your saved preferences on exit), plus 3-state Mouse Hold, 4-tier Sleep Delay, and Lock Eyes Center.\n\n• Visual Plugin Settings UI (#191): Configure every installed .kuroplugin visually with live hot-reload — no more editing JSON by hand.\n\n• Key Badge Scale (#191 / #122): Scale floating key/mouse/gamepad badges and font size from 75% to 200% for crisp legibility even at smaller pet sizes.",
+            "• Автоотключение мурлыканья в играх и при музыке: плавно приглушает мурлыканье при воспроизведении музыки или в полноэкранных играх и восстанавливает его после выхода, не изменяя сохранённые настройки.\n\n• Игровой режим и тонкая настройка (#93 / #98 / #129): единый переключатель игрового режима (тише мурлыканье + всегда держать мышь + взгляд в центр с возвратом настроек при выходе), 3 режима мыши, 4 уровня задержки сна и фиксация взгляда.\n\n• Визуальные настройки плагинов (#191): настраивайте параметры всех установленных .kuroplugin в удобном окне с мгновенным применением без ручного редактирования JSON.\n\n• Масштаб пузырьков клавиш (#191 / #122): масштабирование значков и шрифта от 75% до 200% для чёткой читаемости даже при маленьком размере питомца."
         )
         presentNonModalUpdatePrompt(
             title: title,
@@ -1829,7 +2106,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         var sha256: String? = nil
         var githubAssetURL: URL? = nil
         var mirrorAssetURL: URL? = nil
-        /// Display-only release notes from the mirror's version.json.
+        /// Display-only release notes from the mirror's download-manifest.json.
         var notesZh: String? = nil
         var notesEn: String? = nil
         var notes: String? = nil
@@ -1906,6 +2183,109 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         s.range(of: #"^[0-9a-f]{64}$"#, options: .regularExpression) != nil
     }
 
+    private static func isSafeAssetFilename(_ name: String) -> Bool {
+        guard !name.isEmpty, !name.contains("..") else { return false }
+        for b in name.utf8 {
+            if b == 0x2F || b == 0x5C || b <= 0x20 || b == 0x7F { return false }
+        }
+        return true
+    }
+
+    /// Parses the 301/302 Location header from https://github.com/chanke17/KuroCat/releases/latest.
+    /// Mirrors `kuro_update::parseReleaseTagFromLocation` in shared/UpdateVerify.hpp.
+    private static func parseReleaseTagFromLocation(_ location: String) -> String? {
+        let trimmed = location.trimmingCharacters(in: CharacterSet(charactersIn: " \t\r\n"))
+        guard !trimmed.isEmpty else { return nil }
+
+        let path: String
+        if trimmed.hasPrefix("/") {
+            guard !trimmed.hasPrefix("//") else { return nil }
+            path = trimmed
+        } else {
+            let expectedOrigin = "https://github.com"
+            guard trimmed.count > expectedOrigin.count else { return nil }
+            let splitIdx = trimmed.index(trimmed.startIndex, offsetBy: expectedOrigin.count)
+            guard trimmed[splitIdx] == "/",
+                  trimmed[..<splitIdx].lowercased() == expectedOrigin else { return nil }
+            path = String(trimmed[splitIdx...])
+        }
+
+        let tagPrefix = "/chanke17/KuroCat/releases/tag/"
+        guard path.hasPrefix(tagPrefix) else { return nil }
+        var rest = String(path.dropFirst(tagPrefix.count))
+        if let cutIdx = rest.firstIndex(where: { $0 == "?" || $0 == "#" }) {
+            rest = String(rest[..<cutIdx])
+        }
+        if rest.hasSuffix("/") {
+            rest.removeLast()
+        }
+        return isSafeVersionTag(rest) ? rest : nil
+    }
+
+    /// Parses standard SHA256SUMS.txt (`<64-hex>  <filename>` or `<64-hex> *<filename>`).
+    /// Mirrors `kuro_update::parseSha256Sums` in shared/UpdateVerify.hpp.
+    private static func parseSha256Sums(_ body: String, assetName: String) -> String? {
+        guard isSafeAssetFilename(assetName) else { return nil }
+        var matchedHash: String?
+        for rawLine in body.split(separator: "\n", omittingEmptySubsequences: false) {
+            var bytes = Array(rawLine.utf8)
+            if bytes.last == 0x0D { bytes.removeLast() }
+            var firstNonWs = 0
+            while firstNonWs < bytes.count && (bytes[firstNonWs] == 0x20 || bytes[firstNonWs] == 0x09) {
+                firstNonWs += 1
+            }
+            if firstNonWs >= bytes.count || bytes[firstNonWs] == 0x23 { continue }
+            guard bytes.count > 66,
+                  bytes[64] == 0x20,
+                  bytes[65] == 0x20 || bytes[65] == 0x2A else { continue }
+
+            var hexBytes = [UInt8]()
+            hexBytes.reserveCapacity(64)
+            var validHex = true
+            for i in 0..<64 {
+                var b = bytes[i]
+                if b >= 0x41 && b <= 0x46 { b += 0x20 } // 'A'..'F' -> 'a'..'f'
+                if (b >= 0x30 && b <= 0x39) || (b >= 0x61 && b <= 0x66) {
+                    hexBytes.append(b)
+                } else {
+                    validHex = false
+                    break
+                }
+            }
+            guard validHex, let hex = String(bytes: hexBytes, encoding: .ascii), isLowerHex64(hex) else { continue }
+            guard let fname = String(bytes: bytes[66...], encoding: .utf8),
+                  isSafeAssetFilename(fname), fname == assetName else { continue }
+            if let existing = matchedHash, existing != hex {
+                return nil
+            }
+            matchedHash = hex
+        }
+        return matchedHash
+    }
+
+    private static func buildUpdateInfoFromSha256Sums(tag: String, sha256SumsBody: String, assetName: String) -> UpdateInfo? {
+        guard isSafeVersionTag(tag), let sha = parseSha256Sums(sha256SumsBody, assetName: assetName) else { return nil }
+        return UpdateInfo(
+            tag: tag,
+            pageURL: URL(string: "https://github.com/chanke17/KuroCat/releases/tag/\(tag)"),
+            sha256: sha,
+            githubAssetURL: URL(string: "https://github.com/chanke17/KuroCat/releases/download/\(tag)/\(assetName)"),
+            mirrorAssetURL: URL(string: "https://kurocat.cc/downloads/\(tag)/\(assetName)")
+        )
+    }
+
+    private final class NoRedirectSessionDelegate: NSObject, URLSessionTaskDelegate {
+        func urlSession(
+            _ session: URLSession,
+            task: URLSessionTask,
+            willPerformHTTPRedirection response: HTTPURLResponse,
+            newRequest request: URLRequest,
+            completionHandler: @escaping (URLRequest?) -> Void
+        ) {
+            completionHandler(nil)
+        }
+    }
+
     private func parseGitHubRelease(from data: Data) -> UpdateInfo? {
         guard let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
               let tag = json["tag_name"] as? String, Self.isSafeVersionTag(tag) else { return nil }
@@ -1923,21 +2303,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             pageURL: pageURL,
             sha256: sha,
             githubAssetURL: URL(string: "https://github.com/chanke17/KuroCat/releases/download/\(tag)/\(Self.macAssetName)"),
-            mirrorAssetURL: URL(string: "https://kurocat-download.app.workbuddy.host/downloads/\(Self.macAssetName)?sharecode=JVAABIVZ7L")
+            mirrorAssetURL: URL(string: "https://kurocat.cc/downloads/\(tag)/\(Self.macAssetName)")
         )
     }
 
-    /// Mirror version.json / HTML page: version only, never a download location or checksum.
+    /// Mirror download-manifest.json / HTML page: version only, never a download location or checksum.
     private func parseMirrorVersion(from data: Data) -> UpdateInfo? {
         var tag: String?
         var notesZh: String?, notesEn: String?, notes: String?
         if let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any] {
-            tag = json["tag_name"] as? String
+            for key in ["tag", "tag_name", "version"] {
+                if let raw = json[key] as? String, !raw.isEmpty {
+                    tag = raw
+                    break
+                }
+            }
             notesZh = extractNotes(from: json, keys: ["changelog_zh", "notes_zh"])
             notesEn = extractNotes(from: json, keys: ["changelog_en", "notes_en"])
             notes = extractNotes(from: json, keys: ["changelog", "notes", "release_notes", "body"])
         } else if let html = String(data: data, encoding: .utf8) {
             let patterns = [
+                #"data-manifest-tag[^>]*>\s*[vV]?(\d+(?:\.\d+){1,3})"#,
+                #""softwareVersion"\s*:\s*"[vV]?(\d+(?:\.\d+){1,3})""#,
                 #"v(\d+\.\d+\.\d+)\s*已发布"#,
                 #"版本\s*v(\d+\.\d+\.\d+)"#
             ]
@@ -1950,8 +2337,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                 }
             }
         }
-        guard let tag, Self.isSafeVersionTag(tag) else { return nil }
-        return UpdateInfo(tag: tag, pageURL: URL(string: Self.updateMirrorPageURLString),
+        guard var normalizedTag = tag, Self.isSafeVersionTag(normalizedTag) else { return nil }
+        if normalizedTag.hasPrefix("V") {
+            normalizedTag = "v" + normalizedTag.dropFirst()
+        } else if !normalizedTag.hasPrefix("v") {
+            normalizedTag = "v" + normalizedTag
+        }
+        guard Self.isSafeVersionTag(normalizedTag) else { return nil }
+        return UpdateInfo(tag: normalizedTag, pageURL: URL(string: Self.updateMirrorPageURLString),
                           notesZh: notesZh, notesEn: notesEn, notes: notes)
     }
 
@@ -1972,6 +2365,85 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
             completion(parse(data))
         }.resume()
+    }
+
+    private func fetchGitHubLatestTagViaRedirect(completion: @escaping (String?) -> Void) {
+        guard let url = URL(string: Self.githubLatestReleaseWebURLString) else {
+            completion(nil)
+            return
+        }
+        let config = URLSessionConfiguration.ephemeral
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 5
+        config.timeoutIntervalForResource = 5
+        let delegate = NoRedirectSessionDelegate()
+        let session = URLSession(configuration: config, delegate: delegate, delegateQueue: nil)
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 5)
+        req.setValue("KuroCat/\(currentAppVersion)", forHTTPHeaderField: "User-Agent")
+
+        session.dataTask(with: req) { _, response, error in
+            defer { session.finishTasksAndInvalidate() }
+            guard error == nil, let http = response as? HTTPURLResponse,
+                  http.statusCode == 301 || http.statusCode == 302,
+                  let location = http.value(forHTTPHeaderField: "Location") else {
+                completion(nil)
+                return
+            }
+            completion(Self.parseReleaseTagFromLocation(location))
+        }.resume()
+    }
+
+    private func fetchGitHubSha256Sums(tag: String, completion: @escaping (UpdateInfo?) -> Void) {
+        guard Self.isSafeVersionTag(tag),
+              let url = URL(string: "https://github.com/chanke17/KuroCat/releases/download/\(tag)/\(Self.sha256SumsFilename)") else {
+            completion(nil)
+            return
+        }
+        var req = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 8)
+        req.setValue("KuroCat/\(currentAppVersion)", forHTTPHeaderField: "User-Agent")
+
+        URLSession.shared.dataTask(with: req) { data, response, error in
+            guard error == nil, let http = response as? HTTPURLResponse,
+                  (200..<300).contains(http.statusCode),
+                  http.url?.scheme?.lowercased() == "https",
+                  let data, data.count <= Self.maxSha256SumsBytes,
+                  let body = String(data: data, encoding: .utf8) else {
+                completion(nil)
+                return
+            }
+            completion(Self.buildUpdateInfoFromSha256Sums(tag: tag, sha256SumsBody: body, assetName: Self.macAssetName))
+        }.resume()
+    }
+
+    private func fetchAuthoritativeGitHubUpdate(completion: @escaping (UpdateInfo?, String?) -> Void) {
+        fetchUpdateEndpoint(Self.githubLatestReleaseAPIURLString, githubJSON: true, parse: parseGitHubRelease) { [weak self] apiInfo in
+            guard let self else {
+                completion(nil, nil)
+                return
+            }
+            if let apiInfo, apiInfo.sha256 != nil {
+                completion(apiInfo, apiInfo.tag)
+                return
+            }
+            // Rate-limit-proof authoritative fallback: github.com/releases/latest 302 Location -> SHA256SUMS.txt.
+            self.fetchGitHubLatestTagViaRedirect { [weak self] webTag in
+                guard let self else {
+                    completion(apiInfo, webTag)
+                    return
+                }
+                guard let webTag else {
+                    completion(apiInfo, nil)
+                    return
+                }
+                self.fetchGitHubSha256Sums(tag: webTag) { webInfo in
+                    if let webInfo {
+                        completion(webInfo, webTag)
+                    } else {
+                        completion(apiInfo, webTag)
+                    }
+                }
+            }
+        }
     }
 
     private func checkForUpdates(manual: Bool) {
@@ -1998,28 +2470,52 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        // 1) GitHub Releases (version + checksum). 2) Mirror version.json, then mirror page (notify only).
-        // The mirror's version.json is always read too, but only for display-only release notes.
-        fetchUpdateEndpoint(Self.githubLatestReleaseAPIURLString, githubJSON: true, parse: parseGitHubRelease) { [weak self] github in
+        // 1) Authoritative GitHub Releases (REST API -> rate-limit-proof 302 Location + SHA256SUMS.txt).
+        // 2) Mirror download-manifest.json (display-only release notes, and notify-only fallback if GitHub is unavailable).
+        let group = DispatchGroup()
+        var githubResult: UpdateInfo?
+        var fallbackWebTag: String?
+        var mirrorResult: UpdateInfo?
+
+        group.enter()
+        fetchAuthoritativeGitHubUpdate { info, webTag in
+            githubResult = info
+            fallbackWebTag = webTag
+            group.leave()
+        }
+
+        group.enter()
+        fetchUpdateEndpoint(Self.updateMirrorVersionJSONURLString, parse: parseMirrorVersion) { mirror in
+            mirrorResult = mirror
+            group.leave()
+        }
+
+        group.notify(queue: DispatchQueue.global(qos: .utility)) { [weak self] in
             guard let self else { return }
-            self.fetchUpdateEndpoint(Self.updateMirrorVersionJSONURLString, parse: self.parseMirrorVersion) { [weak self] mirror in
-                guard let self else { return }
-                if var github {
-                    // Notes in the mirror may describe a different release than GitHub's latest.
-                    if let mirror, mirror.tag == github.tag {
-                        github.notesZh = mirror.notesZh
-                        github.notesEn = mirror.notesEn
-                        github.notes = mirror.notes
-                    }
-                    finish(github)
-                    return
+            if var github = githubResult {
+                // Notes in the mirror may describe a different release than GitHub's latest.
+                if let mirror = mirrorResult, mirror.tag == github.tag {
+                    github.notesZh = mirror.notesZh
+                    github.notesEn = mirror.notesEn
+                    github.notes = mirror.notes
                 }
-                if let mirror {
-                    finish(mirror)
-                    return
-                }
-                self.fetchUpdateEndpoint(Self.updateMirrorPageURLString, parse: self.parseMirrorVersion) { page in
+                finish(github)
+                return
+            }
+            if let mirror = mirrorResult {
+                finish(mirror)
+                return
+            }
+            self.fetchUpdateEndpoint(Self.updateMirrorPageURLString, parse: self.parseMirrorVersion) { page in
+                if let page {
                     finish(page)
+                } else if let webTag = fallbackWebTag {
+                    finish(UpdateInfo(
+                        tag: webTag,
+                        pageURL: URL(string: "https://github.com/chanke17/KuroCat/releases/tag/\(webTag)")
+                    ))
+                } else {
+                    finish(nil)
                 }
             }
         }
@@ -2166,10 +2662,11 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             openUpdatePage()
             return
         }
-        let currentAppURL = Bundle.main.bundleURL
-        guard FileManager.default.isWritableFile(atPath: currentAppURL.deletingLastPathComponent().path) else {
+        let currentAppURL = Bundle.main.bundleURL.standardizedFileURL
+        let parentDir = currentAppURL.deletingLastPathComponent()
+        guard FileManager.default.isWritableFile(atPath: parentDir.path) else {
             // No admin-password escalation: let the user replace the app themselves.
-            let folder = currentAppURL.deletingLastPathComponent().path
+            let folder = parentDir.path
             handleUpdateDownloadFailure(message: L(
                 "没有权限写入应用所在的文件夹：\n\(folder)\n\n是否打开下载页手动下载并替换？",
                 "KuroCat can't write to the folder it's installed in:\n\(folder)\n\nOpen the download page to download and replace it manually?",
@@ -2182,7 +2679,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         let workDir = fm.temporaryDirectory.appendingPathComponent("KuroCatUpdate-\(UUID().uuidString)")
         let zipURL = workDir.appendingPathComponent(Self.macAssetName)
         let extractDir = workDir.appendingPathComponent("extracted")
-        let sources = [githubURL, availableAssetMirrorURL].compactMap { $0 }
+        let sources = [availableAssetMirrorURL, githubURL].compactMap { $0 }
 
         func fail() {
             try? fm.removeItem(at: workDir)
@@ -2192,7 +2689,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
             }
         }
 
-        // Try GitHub first, then the mirror; accept whichever download matches GitHub's SHA-256.
+        // Try the kurocat.cc mirror first, then fall back to GitHub; accept whichever download matches GitHub's SHA-256.
         func attempt(_ index: Int) {
             guard index < sources.count else { fail(); return }
             var req = URLRequest(url: sources[index], cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 60)
@@ -2219,6 +2716,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                     return
                 }
                 // Verified bytes from here on.
+                var stagedAppToClean: URL?
                 do {
                     let unzip = Process()
                     unzip.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
@@ -2238,10 +2736,54 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
                         throw NSError(domain: "KuroCatUpdate", code: 4)
                     }
 
+                    // Stage into a unique sibling path in the same parent directory so the final
+                    // swap is an atomic same-filesystem rename and copy failures never touch the
+                    // installed app.
+                    let updateToken = UUID().uuidString
+                    let stagedAppURL = parentDir.appendingPathComponent(".KuroCat.staging-\(updateToken).app")
+                    let backupAppURL = parentDir.appendingPathComponent(".KuroCat.backup-\(updateToken).app")
+                    stagedAppToClean = stagedAppURL
+                    try? fm.removeItem(at: stagedAppURL)
+                    try? fm.removeItem(at: backupAppURL)
+
+                    let stageCopy = Process()
+                    stageCopy.executableURL = URL(fileURLWithPath: "/usr/bin/ditto")
+                    stageCopy.arguments = [newAppURL.path, stagedAppURL.path]
+                    try stageCopy.run()
+                    stageCopy.waitUntilExit()
+                    guard stageCopy.terminationStatus == 0 else {
+                        throw NSError(domain: "KuroCatUpdate", code: 5)
+                    }
+
+                    // Ensure no inherited quarantine attribute triggers re-approval after self-update.
+                    let stripQuarantine = Process()
+                    stripQuarantine.executableURL = URL(fileURLWithPath: "/usr/bin/xattr")
+                    stripQuarantine.arguments = ["-dr", "com.apple.quarantine", stagedAppURL.path]
+                    stripQuarantine.standardOutput = FileHandle.nullDevice
+                    stripQuarantine.standardError = FileHandle.nullDevice
+                    if (try? stripQuarantine.run()) != nil {
+                        stripQuarantine.waitUntilExit()
+                    }
+
+                    let stagedBinaryPath = stagedAppURL.appendingPathComponent("Contents/MacOS/KuroCat").path
+                    guard fm.isExecutableFile(atPath: stagedBinaryPath),
+                          Self.verifyCodeSignature(of: stagedAppURL) else {
+                        NSLog("[KuroCat] Update rejected: staged bundle verification failed")
+                        throw NSError(domain: "KuroCatUpdate", code: 6)
+                    }
+
                     DispatchQueue.main.async {
-                        self.installDownloadedApp(newAppURL: newAppURL, currentAppURL: currentAppURL, workDir: workDir)
+                        self.installDownloadedApp(
+                            stagedAppURL: stagedAppURL,
+                            backupAppURL: backupAppURL,
+                            currentAppURL: currentAppURL,
+                            workDir: workDir
+                        )
                     }
                 } catch {
+                    if let staged = stagedAppToClean {
+                        try? fm.removeItem(at: staged)
+                    }
                     fail()
                 }
             }.resume()
@@ -2289,35 +2831,91 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
     }
 
-    private func installDownloadedApp(newAppURL: URL, currentAppURL: URL, workDir: URL) {
-        func shQuote(_ s: String) -> String {
-            "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
-        }
-        let pid = ProcessInfo.processInfo.processIdentifier
-        let dst = shQuote(currentAppURL.path)
-        let src = shQuote(newAppURL.path)
-        let tmp = shQuote(workDir.path)
+    private static func shQuote(_ s: String) -> String {
+        "'" + s.replacingOccurrences(of: "'", with: "'\\''") + "'"
+    }
 
-        let script = """
-        while kill -0 \(pid) 2>/dev/null; do sleep 0.2; done
-        rm -rf \(dst).bak
-        if mv \(dst) \(dst).bak && cp -R \(src) \(dst); then
-            rm -rf \(dst).bak
-            open -n \(dst)
-        else
-            mv \(dst).bak \(dst) 2>/dev/null
-            open -n \(dst) 2>/dev/null
+    private static func makeAppSwapScript(
+        pid: Int32,
+        stagedPath: String,
+        backupPath: String,
+        destinationPath: String,
+        workDirPath: String
+    ) -> String {
+        let dst = shQuote(destinationPath)
+        let staged = shQuote(stagedPath)
+        let bak = shQuote(backupPath)
+        let tmp = shQuote(workDirPath)
+
+        return """
+        dst=\(dst)
+        staged=\(staged)
+        bak=\(bak)
+        tmp=\(tmp)
+
+        waited=0
+        while kill -0 \(pid) 2>/dev/null; do
+            sleep 0.2
+            waited=$((waited + 1))
+            if [ "$waited" -ge 150 ]; then
+                rm -rf "$staged" "$tmp" 2>/dev/null || true
+                exit 1
+            fi
+        done
+
+        if [ ! -d "$staged" ] || [ ! -x "$staged/Contents/MacOS/KuroCat" ]; then
+            rm -rf "$staged" "$tmp" 2>/dev/null || true
+            open -n "$dst" 2>/dev/null || open "$dst" 2>/dev/null || true
+            exit 1
         fi
-        rm -rf \(tmp)
+
+        rm -rf "$bak" 2>/dev/null || true
+        if ! mv "$dst" "$bak"; then
+            rm -rf "$staged" "$tmp" 2>/dev/null || true
+            open -n "$dst" 2>/dev/null || open "$dst" 2>/dev/null || true
+            exit 1
+        fi
+
+        if mv "$staged" "$dst"; then
+            rm -rf "$bak" "$tmp" 2>/dev/null || true
+            open -n "$dst" 2>/dev/null || open "$dst" 2>/dev/null || true
+            exit 0
+        fi
+
+        if [ ! -e "$dst" ] && [ -e "$bak" ]; then
+            mv "$bak" "$dst" 2>/dev/null || true
+        fi
+        rm -rf "$staged" "$tmp" 2>/dev/null || true
+        open -n "$dst" 2>/dev/null || open "$dst" 2>/dev/null || true
+        exit 1
         """
+    }
+
+    private func installDownloadedApp(
+        stagedAppURL: URL,
+        backupAppURL: URL,
+        currentAppURL: URL,
+        workDir: URL
+    ) {
+        let script = Self.makeAppSwapScript(
+            pid: ProcessInfo.processInfo.processIdentifier,
+            stagedPath: stagedAppURL.path,
+            backupPath: backupAppURL.path,
+            destinationPath: currentAppURL.path,
+            workDirPath: workDir.path
+        )
         let proc = Process()
         proc.executableURL = URL(fileURLWithPath: "/bin/sh")
         proc.arguments = ["-c", script]
+        proc.standardInput = FileHandle.nullDevice
+        proc.standardOutput = FileHandle.nullDevice
+        proc.standardError = FileHandle.nullDevice
         do {
             InputEngine.shared.flushStats()
             try proc.run()
             NSApp.terminate(nil)
         } catch {
+            try? FileManager.default.removeItem(at: stagedAppURL)
             try? FileManager.default.removeItem(at: workDir)
             isUpdating = false
             handleUpdateDownloadFailure()
@@ -2378,61 +2976,6 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSMenuDelegate {
         }
         img.isTemplate = true
         return img
-    }
-
-    // MARK: - Hourly Announcement
-
-    private func startHourlyAnnouncement() {
-        let calendar = Calendar.current
-        let now = Date()
-        let components = calendar.dateComponents([.second], from: now)
-        let secondsUntilNextMinute = Double(60 - (components.second ?? 0))
-        DispatchQueue.main.asyncAfter(deadline: .now() + secondsUntilNextMinute) { [weak self] in
-            guard let self else { return }
-            self.checkAndAnnounceHourly()
-            self.minuteTimer = Timer.scheduledTimer(withTimeInterval: 60, repeats: true) { [weak self] _ in
-                self?.checkAndAnnounceHourly()
-            }
-            RunLoop.main.add(self.minuteTimer!, forMode: .common)
-        }
-    }
-
-    private func checkAndAnnounceHourly() {
-        guard CatSettings.shared.hourlyAnnouncement else { return }
-        let cal = Calendar.current
-        let now = Date()
-        let hour = cal.component(.hour, from: now)
-        let minute = cal.component(.minute, from: now)
-        let second = cal.component(.second, from: now)
-        if minute == 0 && second < 5 && hour != lastAnnouncedHour {
-            lastAnnouncedHour = hour
-            showHourlyToast(hour: hour)
-        }
-    }
-
-    private func showHourlyToast(hour: Int) {
-        let period: String
-        let displayHour: Int
-        if hour == 0 {
-            period = "凌晨"; displayHour = 12
-        } else if hour < 6 {
-            period = "凌晨"; displayHour = hour
-        } else if hour == 12 {
-            period = "中午"; displayHour = 12
-        } else if hour < 12 {
-            period = "上午"; displayHour = hour
-        } else {
-            period = hour < 18 ? "下午" : "晚上"
-            displayHour = hour - 12
-        }
-        let text: String
-        switch CatSettings.shared.appLanguage {
-        case .zh: text = "🕐 \(period) \(displayHour) 点整"
-        case .en: text = "🕐 \(displayHour) \(hour < 12 ? "AM" : "PM")"
-        case .ru: text = String(format: "🕐 %02d:00", hour)
-        }
-        overlayWindow.catView.showToast(text: text)
-        wakeToActive(immediateRedraw: true)
     }
 }
 

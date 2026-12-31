@@ -153,6 +153,7 @@ class LinuxGamepadInput {
     std::string activeNode;
     kuropad::Device noDevice;
     std::uint64_t activityClock = 0;
+    bool upstreamSelection = false;
     double nextScan = 0;
 
     static std::string physicalPath(const std::string& node) {
@@ -161,7 +162,7 @@ class LinuxGamepadInput {
         return realpath(path.c_str(),resolved) ? resolved : path;
     }
 
-    static std::unique_ptr<Candidate> openDevice(const std::string& node, bool isJoy) {
+    std::unique_ptr<Candidate> openDevice(const std::string& node, bool isJoy) {
         auto candidate = std::make_unique<Candidate>();
         candidate->node = node;
         candidate->physicalPath = physicalPath(node);
@@ -188,10 +189,10 @@ class LinuxGamepadInput {
         const std::string name(model);
         candidate->xboxCodes = vendor == 0x045e || name.find("Xbox") != std::string::npos ||
                                name.find("X-Box") != std::string::npos;
-        if (kuropad::blocked(vendor,product)) return nullptr;
+        if (!upstreamSelection && kuropad::blocked(vendor,product)) return nullptr;
         // Pedals, rudders and spurious receiver interfaces may be tagged as joysticks,
         // but KuroCat's gamepad pose requires at least one standard gamepad button.
-        if (!candidate->hasStandardButtons()) return nullptr;
+        if (!upstreamSelection && !candidate->hasStandardButtons()) return nullptr;
         char identity[96];
         std::snprintf(identity,sizeof(identity),"%04x-%04x-%zx",vendor,product,
                       std::hash<std::string>{}(model));
@@ -233,6 +234,7 @@ class LinuxGamepadInput {
         std::set<std::string> openedPaths;
         for (const auto& candidate : devices) openedPaths.insert(candidate->physicalPath);
         auto add = [&](const std::string& node, bool joy) {
+            if (upstreamSelection && !devices.empty()) return;
             if (std::any_of(devices.begin(),devices.end(),[&](const auto& d) { return d->node == node; })) return;
             const auto path = physicalPath(node);
             if (openedPaths.count(path)) return;
@@ -256,9 +258,14 @@ public:
     LinuxGamepadInput(const LinuxGamepadInput&) = delete;
     LinuxGamepadInput& operator=(const LinuxGamepadInput&) = delete;
 
-    const kuropad::Device& poll(double now, bool enabled) {
+    const kuropad::Device& poll(double now, bool enabled, bool upstream = false) {
+        if (upstream != upstreamSelection) {
+            clear();
+            nextScan = 0;
+            upstreamSelection = upstream;
+        }
         if (!enabled) { clear(); nextScan = 0; return noDevice; }
-        if (now >= nextScan) { nextScan=now+0.6; scan(); }
+        if (now >= nextScan && (!upstream || devices.empty())) { nextScan=now+0.6; scan(); }
 
         for (auto it=devices.begin();it!=devices.end();) {
             if ((*it)->readInput(activityClock)) { ++it; continue; }

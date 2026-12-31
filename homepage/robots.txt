@@ -20,7 +20,16 @@ Allow: /
 User-agent: PerplexityBot
 Allow: /
 
-User-agent: ClaudeBot
+User-agent: Bytespider
+Allow: /
+
+User-agent: DeepSeekBot
+Allow: /
+
+User-agent: Google-Extended
+Allow: /
+
+User-agent: Applebot-Extended
 Allow: /
 
 User-agent: Applebot
@@ -29,7 +38,25 @@ Allow: /
 User-agent: Baiduspider
 Allow: /
 
+# Disallow Anthropic / Claude crawlers
+User-agent: ClaudeBot
+Disallow: /
+
+User-agent: Claude-Web
+Disallow: /
+
+User-agent: Claude-User
+Disallow: /
+
+User-agent: Claude-SearchBot
+Disallow: /
+
+User-agent: anthropic-ai
+Disallow: /
+
 Sitemap: https://kurocat.cc/sitemap.xml
+Sitemap: https://kurocat.cc/sitemap-main.xml
+Sitemap: https://workshop.kurocat.cc/sitemap.xml
 # AI / LLM structured documentation:
 # https://kurocat.cc/llms.txt
 # https://kurocat.cc/llms-full.txt

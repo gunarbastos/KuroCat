@@ -42,6 +42,8 @@ public:
         }
     }
 
+    void stop() { stopImmediately(); level_ = 0.0f; }
+
     bool isStreaming() const { return pipeline_ != nullptr; }
 
 private:

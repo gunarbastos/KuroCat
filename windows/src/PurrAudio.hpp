@@ -117,6 +117,7 @@ private:
         }
     }
 
+public:
     void stop() {
         targetLevel_.store(0.0f, std::memory_order_relaxed);
         if (!device_) return;

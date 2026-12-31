@@ -13,9 +13,10 @@ final class RenderSettings {
  let keyboardMarquee = false
  var showsKeyboardMarquee: Bool { keyboardMarquee && obsCaptureMode != 2 }
  let obsCaptureMode = 0
- let flipHorizontal = false
+ var flipHorizontal = false
  let rotationDeg: CGFloat = 0
- let whiteOutline = true
+ var whiteOutline = true
+ var outlineColor = "#FFFFFF"
  let overrideSkinIris = false
  let isEditMode = false
  let isEnglish = false
@@ -28,6 +29,7 @@ func frame(_ coat: CatCoatTheme,_ eye:EyeColorTheme,_ state:Int,_ legacy:Bool = 
  switch state {
  case 1: p.headYaw.value = -1; p.headPitch.value = -0.65; p.headTilt.value = -0.13
  case 2: p.headYaw.value = 1; p.headPitch.value = 0.65; p.headTilt.value = 0.13
+ case 12: p.passwordFieldFocused = true
  case 11:
   p.headYaw.value=CGFloat(pose % 3 - 1);p.headPitch.value=CGFloat(pose / 3 - 1)
  case 10:
@@ -66,6 +68,37 @@ func frame(_ coat: CatCoatTheme,_ eye:EyeColorTheme,_ state:Int,_ legacy:Bool = 
 }
 func pixels(_ c:CGContext)->[UInt8] {Array(UnsafeBufferPointer(start:c.data!.assumingMemoryBound(to:UInt8.self),count:720*640*4))}
 func save(_ c:CGContext,_ name:String){let rep=NSBitmapImageRep(cgImage:c.makeImage()!);try! rep.representation(using:.png,properties:[:])!.write(to:output.appendingPathComponent(name))}
+// Password-focus coverage uses the normal seated renderer.
+func irisPixels(_ data: [UInt8]) -> Int {
+    var count = 0
+    for y in 210..<284 {
+        for x in 300..<440 {
+            let i = (y * 720 + x) * 4
+            if data[i + 1] > 150 && Int(data[i + 1]) - Int(data[i + 2]) > 55 { count += 1 }
+        }
+    }
+    return count
+}
+let openIris = irisPixels(pixels(frame(.classicBlack, .neonChartreuse, 0)))
+let closedIris = irisPixels(pixels(frame(.classicBlack, .neonChartreuse, 12)))
+precondition(openIris > 0 && closedIris < openIris / 2, "Password focus should close the eyes")
+
+let focusedPhysics = CatPhysics()
+let typing = ScriptedFrameInput(now: 100, activeKeys: [.a, .l], orderedKeys: [.a, .l], mouseScreenPos: .zero,
+                                mouseVelocity: .zero, leftMouseDown: false, rightMouseDown: false,
+                                lastMouseMoveTime: 90, lastMouseClickTime: 90, lastKeyActivityTime: 100)
+let testFrame = CGRect(origin: .zero, size: CatPhysics.canvasSize)
+focusedPhysics.keyGlow[.a] = 1
+focusedPhysics.passwordFieldFocused = true
+focusedPhysics.step(dt: 1.0 / 60, windowFrameInScreen: testFrame, scripted: typing)
+precondition(focusedPhysics.effectiveEyeClosure == 1 && focusedPhysics.keyGlow.isEmpty)
+precondition(!focusedPhysics.leftPawTyping && !focusedPhysics.rightPawTyping, "Protected keys animated the paws")
+focusedPhysics.passwordFieldFocused = false
+focusedPhysics.step(dt: 1.0 / 60, windowFrameInScreen: testFrame, scripted: typing)
+precondition(focusedPhysics.effectiveEyeClosure < 1 && (focusedPhysics.leftPawTyping || focusedPhysics.rightPawTyping),
+             "Typing animation should resume when the password field loses focus")
+print("PASS: password focus closes the eyes and suppresses key visuals until focus changes")
+
 var n=0
 let aboveKeyboard = 720 * 460 * 4
 for coat in [CatCoatTheme.siamese] {
@@ -83,12 +116,12 @@ for coat in [CatCoatTheme.siamese] {
     precondition(abs(Int(current[i]) - Int(old[i])) <= 2 && abs(Int(current[i+1]) - Int(old[i+1])) <= 2 && abs(Int(current[i+2]) - Int(old[i+2])) <= 2 && current[i+3] == 255,
                  "Existing skin interior changed: \(coat), \(eye), \(state) at \(i)")
    }
-   // Compositing cached keyboard bitmaps (plus white paw outline over top keys) preserves keyboard appearance.
-   let keyboardDifferences = zip(current[aboveKeyboard...], old[aboveKeyboard...]).reduce(0) {
-    $0 + abs(Int($1.0) - Int($1.1))
+   // Mechanical keycaps intentionally replaced v1.3.5 flat keys; verify the cached keyboard renders cleanly.
+   let opaqueKeyboardPixels = stride(from: aboveKeyboard, to: current.count, by: 4).reduce(0) {
+    $0 + (current[$1 + 3] > 200 ? 1 : 0)
    }
-   precondition(Double(keyboardDifferences) / Double(current.count - aboveKeyboard) < 1.5,
-                "Cached keyboard changed appearance: \(coat), \(eye), \(state)")
+   precondition(opaqueKeyboardPixels > 15000,
+                "Keyboard region missing pixels: \(coat), \(eye), \(state)")
    n += 1
   }
  }
@@ -332,3 +365,454 @@ precondition(sittingUp.isChangingLie,"Sitting up does not count as changing the 
 let settling=CatPhysics();settling.lieIntensity.value=1;settling.lieIntensity.target=1;settling.lieIntensity.velocity=0.3
 precondition(settling.isChangingLie,"A lying cat still in motion does not count as changing the lie")
 print("PASS: lying down, sitting up and settling count as lie changes; sitting or lying still does not")
+
+// MARK: - Issue #125: custom black cat skins stay seamless at neck, shoulders & paws when looking up and typing
+do {
+    func encodeRGBA(_ bytes: [UInt8], w: Int, h: Int) -> String {
+        var mutable = bytes
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = CGContext(data: &mutable, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
+        let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
+        return rep.representation(using: .png, properties: [:])!.base64EncodedString()
+    }
+    func solidBlackPNG(_ w: Int, _ h: Int) -> String {
+        var b = [UInt8](repeating: 0, count: w * h * 4)
+        for i in 0..<(w * h) { b[i*4] = 22; b[i*4+1] = 22; b[i*4+2] = 24; b[i*4+3] = 255 }
+        return encodeRGBA(b, w: w, h: h)
+    }
+    func bodyBelowNeutralChinPNG() -> String {
+        let w = 144, h = 156
+        var b = [UInt8](repeating: 0, count: w * h * 4)
+        for py in 0..<h {
+            let bodyY = -132.0 + (Double(py) + 0.5) / Double(h) * 156.0
+            for px in 0..<w {
+                let bodyX = -72.0 + (Double(px) + 0.5) / Double(w) * 144.0
+                if bodyY >= Double(SkinPartTexture.neutralJawY(CGFloat(abs(bodyX)))) {
+                    let o = (py * w + px) * 4
+                    b[o] = 22; b[o+1] = 22; b[o+2] = 24; b[o+3] = 255
+                }
+            }
+        }
+        return encodeRGBA(b, w: w, h: h)
+    }
+    func neutralHeadPNG() -> String {
+        let w = 152, h = 132
+        var b = [UInt8](repeating: 0, count: w * h * 4)
+        for py in 0..<h {
+            let hy = -66.0 + (Double(py) + 0.5) / Double(h) * 132.0
+            for px in 0..<w {
+                let hx = -76.0 + (Double(px) + 0.5) / Double(w) * 152.0
+                let ry = hy < 5.0 ? 35.0 : 29.0
+                if (hx / 42.5) * (hx / 42.5) + ((hy - 5.0) / ry) * ((hy - 5.0) / ry) <= 1.0 {
+                    let o = (py * w + px) * 4
+                    b[o] = 22; b[o+1] = 22; b[o+2] = 24; b[o+3] = 255
+                }
+            }
+        }
+        return encodeRGBA(b, w: w, h: h)
+    }
+    func armZeroToTipPNG() -> String {
+        let w = 130, h = 28
+        var b = [UInt8](repeating: 0, count: w * h * 4)
+        for py in 0..<h {
+            for px in 0..<w {
+                let xCoord = -8.0 + (Double(px) + 0.5) / Double(w) * 130.0
+                if xCoord >= 0.0 && xCoord <= 122.0 {
+                    let o = (py * w + px) * 4
+                    b[o] = 22; b[o+1] = 22; b[o+2] = 24; b[o+3] = 255
+                }
+            }
+        }
+        return encodeRGBA(b, w: w, h: h)
+    }
+    func renderCustom(_ spec: SkinSpec, pitch: CGFloat, yaw: CGFloat, tilt: CGFloat, typing: Bool) -> [UInt8] {
+        RenderSettings.shared.overrideSkin = spec
+        let p = CatPhysics()
+        p.headPitch.value = pitch; p.headYaw.value = yaw; p.headTilt.value = tilt
+        if typing {
+            p.leftPaw.x.value = 148; p.leftPaw.y.value = 246; p.leftPawTyping = true
+            p.rightPaw.x.value = 225; p.rightPaw.y.value = 248; p.rightPawTyping = true
+            p.bodySquash.value = 0.92
+        }
+        let ctx = CGContext(data: nil, width: 720, height: 640, bitsPerComponent: 8, bytesPerRow: 720 * 4,
+                            space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+        ctx.translateBy(x: 0, y: 640); ctx.scaleBy(x: 2, y: -2)
+        CurrentRenderer.draw(in: ctx, physics: p, showPermissionPill: false)
+        return pixels(ctx)
+    }
+    func brightInteriorCount(_ buf: [UInt8], x0: Int, y0: Int, x1: Int, y1: Int) -> Int {
+        var count = 0
+        for y in (y0 * 2)..<(y1 * 2) {
+            for x in (x0 * 2)..<(x1 * 2) {
+                let i = (y * 720 + x) * 4
+                if buf[i + 3] > 220 && buf[i] > 180 && buf[i + 1] > 180 && buf[i + 2] > 180 { count += 1 }
+            }
+        }
+        return count
+    }
+
+    let solidBlack = solidBlackPNG(64, 64)
+    let partTexBlack = try! SkinSpec.parse(Data("""
+    {"formatVersion":2,"name":"CustomBlackPartTex","palette":{"body":"#FAF7F1","belly":"#FFFFFF","legs":"#FAF7F1","paws":"#FFFFFF","earOuter":"#F4EFE6","tail":"#F4EFE6"},
+     "partTextures":{"head":"\(neutralHeadPNG())","body":"\(bodyBelowNeutralChinPNG())","leftArm":"\(armZeroToTipPNG())","rightArm":"\(armZeroToTipPNG())","leftEar":"\(solidBlack)","rightEar":"\(solidBlack)","tail":"\(solidBlack)","leftHindPaw":"\(solidBlack)","rightHindPaw":"\(solidBlack)"}}
+    """.utf8))
+    let ptUpType = renderCustom(partTexBlack, pitch: -1, yaw: 0.5, tilt: 0.1, typing: true)
+    precondition(brightInteriorCount(ptUpType, x0: 148, y0: 142, x1: 222, y1: 185) == 0,
+                 "Custom black partTextures skin exposed white neck block when looking up")
+    precondition(brightInteriorCount(ptUpType, x0: 142, y0: 170, x1: 230, y1: 228) == 0,
+                 "Custom black partTextures skin exposed white shoulder block when typing")
+    // Paws above the keyboard outline (y: 239...245 around left paw x: 144...152 and right paw x: 221...229) must have no winding-cancellation white hole
+    precondition(brightInteriorCount(ptUpType, x0: 144, y0: 239, x1: 152, y1: 246) == 0 &&
+                 brightInteriorCount(ptUpType, x0: 221, y0: 241, x1: 229, y1: 248) == 0,
+                 "Custom black partTextures skin exposed white wrist/paw hole when typing")
+    RenderSettings.shared.whiteOutline = false
+    let ptDown = renderCustom(partTexBlack, pitch: 1, yaw: -0.6, tilt: 0, typing: false)
+    RenderSettings.shared.whiteOutline = true
+    precondition(brightInteriorCount(ptDown, x0: 148, y0: 96, x1: 222, y1: 122) == 0,
+                 "Custom black partTextures skin exposed white crown rim when looking down")
+
+    let marksBlack = try! SkinSpec.parse(Data("""
+    {"formatVersion":1,"name":"CustomBlackMarks","palette":{"body":"#FAF7F1","belly":"#FFFFFF","legs":"#FAF7F1","paws":"#161618","earOuter":"#161618","tail":"#161618"},
+     "marks":[
+       {"space":"head","kind":"polygon","color":"#161618","points":[[-70,-60],[70,-60],[70,40],[-70,40]]},
+       {"space":"body","kind":"polygon","color":"#161618","points":[[-50,-92],[-31,-74],[-17,-68],[0,-66],[17,-68],[31,-74],[50,-92],[70,30],[-70,30]]},
+       {"space":"leftArm","kind":"polygon","color":"#161618","points":[[0,-12],[25,-12],[50,-12],[75,-12],[100,-12],[100,12],[75,12],[50,12],[25,12],[0,12]]},
+       {"space":"rightArm","kind":"polygon","color":"#161618","points":[[0,-12],[25,-12],[50,-12],[75,-12],[100,-12],[100,12],[75,12],[50,12],[25,12],[0,12]]}
+     ]}
+    """.utf8))
+    let mkUpType = renderCustom(marksBlack, pitch: -1, yaw: 0.5, tilt: 0.1, typing: true)
+    precondition(brightInteriorCount(mkUpType, x0: 148, y0: 142, x1: 222, y1: 185) == 0,
+                 "Custom black marks skin exposed white neck block when looking up")
+    precondition(brightInteriorCount(mkUpType, x0: 145, y0: 170, x1: 226, y1: 225) == 0,
+                 "Custom black marks skin exposed white shoulder block when typing")
+
+    let bellyBlack = try! SkinSpec.parse(Data("""
+    {"formatVersion":1,"name":"CustomBlackWhiteBelly","palette":{"body":"#161618","belly":"#FFFFFF","legs":"#161618","paws":"#141416","earOuter":"#161618","tail":"#161618"}}
+    """.utf8))
+    let blUpType = renderCustom(bellyBlack, pitch: -1, yaw: 0.5, tilt: 0.1, typing: true)
+    precondition(brightInteriorCount(blUpType, x0: 142, y0: 170, x1: 230, y1: 225) == 0,
+                 "Custom black skin with white belly / distinct paws exposed white shoulder block when typing")
+
+    RenderSettings.shared.overrideSkin = nil
+    print("PASS: Issue #125 custom black skins (partTextures, marks, white belly/paws) stay seamless at neck, shoulders & wrists")
+}
+
+// Regression test: configurable outlineColor parsing, fallback, and rendered outer rim color
+do {
+    precondition(OutlineColor.normalizeHex(nil) == "#FFFFFF")
+    precondition(OutlineColor.normalizeHex("") == "#FFFFFF")
+    precondition(OutlineColor.normalizeHex("#FFF") == "#FFFFFF")
+    precondition(OutlineColor.normalizeHex("1F2328") == "#FFFFFF")
+    precondition(OutlineColor.normalizeHex("#GGGGGG") == "#FFFFFF")
+    precondition(OutlineColor.normalizeHex("#1f2328") == "#1F2328")
+    precondition(OutlineColor.normalizeHex("  #e6a23c\n") == "#E6A23C")
+
+    let whiteCat = try! SkinSpec.parse(Data("""
+    {"formatVersion":1,"name":"WhiteCatOutlineCheck","palette":{"body":"#FFFFFF","belly":"#FFFFFF","legs":"#FFFFFF","paws":"#FFFFFF","earOuter":"#FFFFFF","tail":"#FFFFFF"}}
+    """.utf8))
+    RenderSettings.shared.overrideSkin = whiteCat
+    RenderSettings.shared.whiteOutline = true
+    RenderSettings.shared.outlineColor = "#E6A23C"
+    let ctx = frame(.classicBlack, .neonChartreuse, 0)
+    // Scan crown/ear silhouette band for warm gold (#E6A23C: high R, mid G, low B) outer rim pixels
+    let ptr = ctx.data!.assumingMemoryBound(to: UInt8.self)
+    let w = ctx.width, h = ctx.height, bpr = ctx.bytesPerRow
+    var goldRimPixels = 0
+    for y in (65 * 2)..<(145 * 2) where y < h {
+        for x in (115 * 2)..<(255 * 2) where x < w {
+            let off = y * bpr + x * 4
+            let a = Int(ptr[off + 3])
+            if a < 180 { continue }
+            let r = Int(ptr[off]) * 255 / a
+            let g = Int(ptr[off + 1]) * 255 / a
+            let b = Int(ptr[off + 2]) * 255 / a
+            if r > 200 && g > 130 && g < 195 && b < 90 {
+                goldRimPixels += 1
+            }
+        }
+    }
+    RenderSettings.shared.outlineColor = "#FFFFFF"
+    RenderSettings.shared.overrideSkin = nil
+    precondition(goldRimPixels > 60, "Expected custom #E6A23C outline pixels on white cat silhouette, got \(goldRimPixels)")
+    print("PASS: Configurable outlineColor renders \(goldRimPixels) custom #E6A23C rim pixels on white cat")
+}
+
+// Regression test: Issue #157 — typing-combo-fx Excited mood must NEVER trigger dizzy,
+// while sustained rapid mouse shaking still triggers dizzy normally.
+do {
+    let p = CatPhysics()
+    p.pluginMood = 3 // excited (as triggered by typing-combo-fx combo >= 15)
+    let f = CGRect(origin: .zero, size: CatPhysics.canvasSize)
+    var t: CFTimeInterval = 200.0
+    let dt: CGFloat = 1.0 / 60.0
+    for i in 0..<(60 * 15) {
+        t += Double(dt)
+        let key: PhysicalKey = (i % 2 == 0) ? .a : .l
+        let input = ScriptedFrameInput(
+            now: t, activeKeys: [key], orderedKeys: [key],
+            mouseScreenPos: CGPoint(x: 180, y: 160), mouseVelocity: .zero,
+            leftMouseDown: false, rightMouseDown: false,
+            lastMouseMoveTime: 100, lastMouseClickTime: 100, lastKeyActivityTime: t
+        )
+        p.step(dt: dt, windowFrameInScreen: f, scripted: input)
+        precondition(p.dizzyIntensity.value == 0 && p.dizzyIntensity.target == 0,
+                     "Issue #157 regression: typing with pluginMood=excited triggered dizzy at frame \(i)")
+    }
+    precondition(p.huntIntensity.value > 0.50,
+                 "Excited typing combo should still show alert/excited pupils, got hunt=\(p.huntIntensity.value)")
+
+    // Sustained rapid mouse shaking (>10s) must still trigger dizzy!
+    let pShake = CatPhysics()
+    var ts: CFTimeInterval = 400.0
+    for _ in 0..<(60 * 11) {
+        ts += Double(dt)
+        let shakeInput = ScriptedFrameInput(
+            now: ts, activeKeys: [], orderedKeys: [],
+            mouseScreenPos: CGPoint(x: 180, y: 160), mouseVelocity: CGVector(dx: 2800, dy: 0),
+            leftMouseDown: false, rightMouseDown: false,
+            lastMouseMoveTime: ts, lastMouseClickTime: 100, lastKeyActivityTime: 100
+        )
+        pShake.step(dt: dt, windowFrameInScreen: f, scripted: shakeInput)
+    }
+    precondition(pShake.dizzyIntensity.value > 0.50,
+                 "Sustained rapid mouse shaking should still trigger dizzy, got \(pShake.dizzyIntensity.value)")
+    print("PASS: Issue #157 typing with pluginMood=excited never triggers dizzy while mouse shaking still triggers dizzy")
+}
+
+// Regression test: Issue #151 — head-bump skin swap starts immediately without 1-frame flash,
+// wakes sleeping cat, preserves outgoing cat eye color, renders both cats cleanly, and cancels on disable/Douni.
+do {
+    let savedSwap = CatSettings.shared.skinSwapAnimation
+    CatSettings.shared.skinSwapAnimation = true
+    defer { CatSettings.shared.skinSwapAnimation = savedSwap }
+
+    let black = SkinSpec.builtIn(.classicBlack)
+    let siamese = SkinSpec.builtIn(.siamese)
+    var douni = SkinSpec.builtIn(.classicBlack)
+    douni.id = "custom:douni-test"
+    douni.renderStyle = .douni
+
+    let p = CatPhysics()
+    p.seedSkinSwap(black, eyeTheme: .neonChartreuse, overrideSkinIris: false)
+    precondition(!p.isSkinSwapping)
+
+    // Sleep cat (idle > 90s, lying flat), then switch skin -> syncSkinSwap starts immediately,
+    // wakes cat, resets lieIntensity, and stays awake throughout the full 2.0s head-bump swap even with no input!
+    let t0: CFTimeInterval = 200.0
+    p.sleepiness = 0.98
+    p.lieIntensity.value = 1.0
+    p.lieIntensity.target = 1.0
+    p.syncSkinSwap(siamese, eyeTheme: .siameseBlue, overrideSkinIris: false, now: t0)
+    precondition(p.isSkinSwapping, "Skin swap must start immediately on syncSkinSwap")
+    precondition(p.sleepiness == 0 && p.lieIntensity.value == 0, "Skin swap must wake sleeping cat and sit upright")
+    precondition(p.skinSwap?.fromSkin.id == "builtin:0" && p.skinSwap?.fromEyeTheme == .neonChartreuse,
+                 "Outgoing cat must preserve its original skin and eyeTheme snapshot")
+
+    let savedCoat = CatSettings.shared.coatTheme
+    let savedEye = CatSettings.shared.eyeTheme
+    let savedCustom = CatSettings.shared.customSkin
+    CatSettings.shared.customSkin = ""
+    CatSettings.shared.coatTheme = .siamese
+    CatSettings.shared.eyeTheme = .siameseBlue
+    defer {
+        CatSettings.shared.customSkin = savedCustom
+        CatSettings.shared.coatTheme = savedCoat
+        CatSettings.shared.eyeTheme = savedEye
+    }
+    let idleFrame = CGRect(x: 400, y: 300, width: 360, height: 320)
+    // Simulate 1.05s of stepping with ancient lastKey/lastMouse times (idle > 100s) -> must NOT relapse into sleep!
+    for stepIdx in 1...63 {
+        let idleInput = ScriptedFrameInput(
+            now: t0 + Double(stepIdx) / 60.0,
+            activeKeys: [],
+            orderedKeys: [],
+            mouseScreenPos: CGPoint(x: 900, y: 600),
+            mouseVelocity: .zero,
+            leftMouseDown: false,
+            rightMouseDown: false,
+            lastMouseMoveTime: 50.0,
+            lastMouseClickTime: 50.0,
+            lastKeyActivityTime: 50.0
+        )
+        p.step(dt: 1.0 / 60.0, windowFrameInScreen: idleFrame, scripted: idleInput)
+    }
+    precondition(p.isSkinSwapping && p.skinSwap?.phase == .bump,
+                 "Expected head-bump phase at t=1.05s, got phase=\(String(describing: p.skinSwap?.phase))")
+    precondition(p.sleepiness == 0 && p.lieIntensity.value < 0.05,
+                 "Cat must not fall back asleep mid-swap (sleepiness=\(p.sleepiness), lie=\(p.lieIntensity.value))")
+
+    // Render mid-bump frame (t = 1.05s) and verify both incoming (left) and outgoing (right) cats draw pixels
+    RenderSettings.shared.coatTheme = .siamese
+    RenderSettings.shared.eyeTheme = .siameseBlue
+    let bumpCtx = CGContext(data: nil, width: 720, height: 640, bitsPerComponent: 8, bytesPerRow: 720 * 4,
+                            space: CGColorSpaceCreateDeviceRGB(),
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+    bumpCtx.translateBy(x: 0, y: 640)
+    bumpCtx.scaleBy(x: 2, y: -2)
+    CurrentRenderer.draw(in: bumpCtx, physics: p, showPermissionPill: false)
+    let bumpData = pixels(bumpCtx)
+    var leftCatOpaque = 0
+    var rightCatOpaque = 0
+    for y in (95 * 2)..<(185 * 2) {
+        for x in (80 * 2)..<(145 * 2) {
+            if bumpData[(y * 720 + x) * 4 + 3] > 200 { leftCatOpaque += 1 }
+        }
+        for x in (175 * 2)..<(235 * 2) {
+            if bumpData[(y * 720 + x) * 4 + 3] > 200 { rightCatOpaque += 1 }
+        }
+    }
+    precondition(leftCatOpaque > 500 && rightCatOpaque > 500,
+                 "Expected both cats visible during head-bump swap, got left=\(leftCatOpaque) right=\(rightCatOpaque)")
+
+    // Disabling skinSwapAnimation immediately cancels in-progress swap
+    CatSettings.shared.skinSwapAnimation = false
+    p.syncSkinSwap(siamese, eyeTheme: .siameseBlue, overrideSkinIris: false)
+    precondition(!p.isSkinSwapping, "Disabling skinSwapAnimation should cancel active swap")
+
+    // Switching mid-swap to Douni immediately cancels active swap
+    CatSettings.shared.skinSwapAnimation = true
+    p.syncSkinSwap(black, eyeTheme: .neonChartreuse, overrideSkinIris: false)
+    precondition(p.isSkinSwapping)
+    p.syncSkinSwap(douni, eyeTheme: .iceCyan, overrideSkinIris: false)
+    precondition(!p.isSkinSwapping, "Switching to Douni should cancel active swap")
+    print("PASS: Issue #151 skin swap starts immediately, wakes cat, preserves outgoing eyeTheme, renders head-bump, and cancels cleanly")
+}
+
+// Regression test: Issue #182 — Workshop-exported partTextures.leftArm/rightArm with full-bleed
+// UV pixels (x in [0, 122]) must stay strictly clipped to (limbPath ∪ pawRect) on the mouse paw
+// without leaking a tilted rectangle past the paw tip, while preserving Issue #125 wrist overlap
+// (no winding-rule cancellation hole under normal or horizontally flipped rendering, colorpoint or standard).
+do {
+    func solidPNG(_ r: UInt8, _ g: UInt8, _ b: UInt8, w: Int = 130, h: Int = 28) -> String {
+        var bytes = [UInt8](repeating: 0, count: w * h * 4)
+        for i in 0..<(w * h) {
+            bytes[i * 4] = r; bytes[i * 4 + 1] = g; bytes[i * 4 + 2] = b; bytes[i * 4 + 3] = 255
+        }
+        let cs = CGColorSpace(name: CGColorSpace.sRGB)!
+        let ctx = CGContext(data: &bytes, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w * 4, space: cs,
+                            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue)!
+        let rep = NSBitmapImageRep(cgImage: ctx.makeImage()!)
+        return rep.representation(using: .png, properties: [:])!.base64EncodedString()
+    }
+
+    let magentaArm = solidPNG(255, 0, 255)
+    let stdSkin = try! SkinSpec.parse(Data("""
+    {"formatVersion":2,"name":"PawClipStd","palette":{"body":"#FAF7F1","legs":"#00FF00","paws":"#00FF00","earOuter":"#FAF7F1","tail":"#FAF7F1"},
+     "partTextures":{"leftArm":"\(magentaArm)"}}
+    """.utf8))
+    let cpSkin = try! SkinSpec.parse(Data("""
+    {"formatVersion":2,"name":"PawClipColorpoint","palette":{"body":"#FAF7F1","legs":"#00FF00","paws":"#00FF00","points":"#00FF00","pointsMid":"#00FF00","earOuter":"#FAF7F1","tail":"#FAF7F1"},
+     "partTextures":{"leftArm":"\(magentaArm)"}}
+    """.utf8))
+
+    for (label, spec) in [("standard", stdSkin), ("colorpoint", cpSkin)] {
+        for flip in [false, true] {
+            RenderSettings.shared.overrideSkin = spec
+            RenderSettings.shared.flipHorizontal = flip
+            let p = CatPhysics()
+            p.leftPaw.x.value = 78; p.leftPaw.y.value = 252; p.leftPawOnMouse = true
+            let ctx = CGContext(data: nil, width: 720, height: 640, bitsPerComponent: 8, bytesPerRow: 720 * 4,
+                                space: CGColorSpaceCreateDeviceRGB(),
+                                bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
+            ctx.translateBy(x: 0, y: 640); ctx.scaleBy(x: 2, y: -2)
+            CurrentRenderer.draw(in: ctx, physics: p, showPermissionPill: false)
+            let buf = pixels(ctx)
+
+            let pawCenterX = flip ? (360 - 78) : 78
+            // 1. Inside the paw/wrist overlap (radius ~5 around paw center), magenta texture must cover green base with zero winding-rule hole
+            var greenHolePx = 0
+            var magentaPawPx = 0
+            for y in ((252 - 5) * 2)..<((252 + 5) * 2) {
+                for x in ((pawCenterX - 5) * 2)..<((pawCenterX + 5) * 2) {
+                    let i = (y * 720 + x) * 4
+                    let r = Int(buf[i]), g = Int(buf[i + 1]), b = Int(buf[i + 2]), a = Int(buf[i + 3])
+                    if a > 200 && g > 180 && r < 80 && b < 80 { greenHolePx += 1 }
+                    if a > 200 && r > 180 && b > 180 && g < 80 { magentaPawPx += 1 }
+                }
+            }
+            precondition(greenHolePx == 0 && magentaPawPx > 60,
+                         "Issue #182/#125 regression (\(label), flip=\(flip)): wrist/paw hole detected (green=\(greenHolePx), magenta=\(magentaPawPx))")
+
+            // 2. Past the mouse paw tip (y in 262..<278, x around paw tip bleed), zero magenta texture may leak outside pawRect
+            let bleedX0 = flip ? (360 - 92) : 52
+            let bleedX1 = flip ? (360 - 52) : 92
+            var leakedMagentaPx = 0
+            for y in (262 * 2)..<(278 * 2) {
+                for x in (bleedX0 * 2)..<(bleedX1 * 2) {
+                    let i = (y * 720 + x) * 4
+                    let r = Int(buf[i]), g = Int(buf[i + 1]), b = Int(buf[i + 2]), a = Int(buf[i + 3])
+                    if a > 40 && r > 140 && b > 140 && g < 80 { leakedMagentaPx += 1 }
+                }
+            }
+            precondition(leakedMagentaPx == 0,
+                         "Issue #182 regression (\(label), flip=\(flip)): arm partTexture leaked \(leakedMagentaPx) px beyond paw tip")
+            if !flip && label == "standard" { save(ctx, "issue-182-mouse-paw-clip.png") }
+        }
+    }
+    RenderSettings.shared.flipHorizontal = false
+    RenderSettings.shared.overrideSkin = nil
+
+    // 3. Guard against reintroducing nested transparency-layer .destinationIn (breaks under macOS kCGContextTypeDisplayList)
+    let rendererSrc = try! String(contentsOf: repoRoot.appendingPathComponent("Sources/CatRenderer.swift"), encoding: .utf8)
+    precondition(!rendererSrc.contains("setBlendMode(.destinationIn)"),
+                 "Sources/CatRenderer.swift must not use setBlendMode(.destinationIn) (leaks outside tight DisplayList bounds on macOS NSView)")
+    print("PASS: Issue #182 mouse-paw partTexture clips cleanly without leak or wrist hole (standard & colorpoint, normal & flipped)")
+}
+
+// Regression test: Issue #89 — gaze tracking direction stays 100% invariant when OBS Transparent + Hide Desktop
+// is toggled on/off (mouse stationary), tracks all 4 quadrants accurately on macOS Y-up screen coordinates,
+// and suppresses hover/petting on the hidden desktop slot.
+do {
+    let savedObsMode = CatSettings.shared.obsCaptureMode
+    let savedObsHide = CatSettings.shared.obsHideDesktop
+    let savedFlip = CatSettings.shared.flipHorizontal
+    let savedRot = CatSettings.shared.rotationDeg
+    defer {
+        CatSettings.shared.obsCaptureMode = savedObsMode
+        CatSettings.shared.obsHideDesktop = savedObsHide
+        CatSettings.shared.flipHorizontal = savedFlip
+        CatSettings.shared.rotationDeg = savedRot
+    }
+    CatSettings.shared.flipHorizontal = false
+    CatSettings.shared.rotationDeg = 0
+
+    let frame = CGRect(x: 400, y: 200, width: 360, height: 320) // headScreen ≈ (580, 396) in Y-up AppKit coords
+    func settleGaze(cursor: CGPoint, obsMode: Int, hideDesktop: Bool) -> CGPoint {
+        CatSettings.shared.obsCaptureMode = obsMode
+        CatSettings.shared.obsHideDesktop = hideDesktop
+        let ph = CatPhysics()
+        for i in 1...60 {
+            let input = ScriptedFrameInput(
+                now: 10.0 + Double(i) / 60.0,
+                activeKeys: [], orderedKeys: [],
+                mouseScreenPos: cursor, mouseVelocity: .zero,
+                leftMouseDown: false, rightMouseDown: false,
+                lastMouseMoveTime: 10.0, lastMouseClickTime: 0, lastKeyActivityTime: 0
+            )
+            ph.step(dt: 1.0 / 60.0, windowFrameInScreen: frame, scripted: input)
+        }
+        return ph.eyeGaze.point
+    }
+
+    // Cursor upper-right of cat (macOS Y-up: larger Y = higher on screen -> negative eyeGaze.y)
+    let cursorUR = CGPoint(x: 920, y: 680)
+    let visibleGaze = settleGaze(cursor: cursorUR, obsMode: 1, hideDesktop: false)
+    let hiddenGaze = settleGaze(cursor: cursorUR, obsMode: 1, hideDesktop: true)
+    precondition(visibleGaze.x > 0.45 && visibleGaze.y < -0.45,
+                 "Upper-right cursor must look up-right, got \(visibleGaze)")
+    precondition(abs(visibleGaze.x - hiddenGaze.x) < 1e-4 && abs(visibleGaze.y - hiddenGaze.y) < 1e-4,
+                 "Issue #89 regression: Hide Desktop changed gaze from \(visibleGaze) to \(hiddenGaze)")
+
+    // Lower-left cursor must look down-left
+    let cursorLL = CGPoint(x: 200, y: 120)
+    let gazeLL = settleGaze(cursor: cursorLL, obsMode: 1, hideDesktop: true)
+    precondition(gazeLL.x < -0.45 && gazeLL.y > 0.45,
+                 "Lower-left cursor must look down-left, got \(gazeLL)")
+
+    // Guard: macOS OverlayWindow suppresses hover/petting when obsHideDesktop is active
+    let overlaySrc = try! String(contentsOf: repoRoot.appendingPathComponent("Sources/OverlayWindow.swift"), encoding: .utf8)
+    precondition(overlaySrc.contains("if forceClickThroughForModal || obsHidden"),
+                 "OverlayWindow.updateHoverAndClickThrough must suppress hover/petting when OBS Hide Desktop is active")
+    print("PASS: Issue #89 OBS Hide Desktop preserves exact gaze direction and suppresses hidden hover/petting")
+}

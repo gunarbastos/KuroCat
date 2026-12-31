@@ -14,6 +14,9 @@
 #include <mutex>
 #include <atomic>
 #include "KeyMap.hpp"
+#include "KeyboardState.hpp"
+#include "../../shared/HuntDizzy.hpp"
+#include "../../shared/TabletFilter.hpp"
 
 /// High-precision monotonic clock in seconds.
 inline double nowSeconds() {
@@ -41,6 +44,7 @@ public:
     float rawDeltaAccumX = 0.0f;
     float rawDeltaAccumY = 0.0f;
 
+    std::function<bool()> suppressStats;
     int totalKeystrokesToday = 0;
     bool isRawInputRegistered = false;
     static constexpr UINT WM_HOOK_KEY_EVENT = WM_APP + 61;
@@ -59,9 +63,10 @@ public:
             bool isUp = (wParam == WM_KEYUP || wParam == WM_SYSKEYUP);
             if (isDown || isUp) {
                 USHORT flags = (kb->flags & LLKHF_EXTENDED) ? RI_KEY_E0 : 0;
-                PhysicalKey key = mapRawInputKey((USHORT)kb->scanCode, flags, (USHORT)kb->vkCode);
+                PhysicalKey key = mapMappedVirtualKey((USHORT)kb->scanCode, flags, (USHORT)kb->vkCode);
                 if (key != PhysicalKey::None) {
-                    s_hookInstance->enqueueHookKeyEvent(key, isDown, kb->scanCode | ((kb->flags & LLKHF_EXTENDED) ? 0xe000 : 0));
+                    const UINT mappedVk = static_cast<UINT>(physicalKeyToVk(key));
+                    s_hookInstance->enqueueHookKeyEvent(key, isDown, wininput::normalizeScan(kb->scanCode, (kb->flags & LLKHF_EXTENDED) != 0, kb->vkCode == VK_PAUSE), mappedVk, kb->time);
                 }
             }
         }
@@ -132,12 +137,21 @@ public:
         std::vector<HookKeyEvent> local;
         {
             std::lock_guard<std::mutex> lk(hookQueueMu_);
-            if (hookQueue_.empty()) return;
-            local.swap(hookQueue_);
+            // Give Raw Input a short opportunity to claim the gesture first.
+            auto end = std::find_if(hookQueue_.begin(), hookQueue_.end(), [](const HookKeyEvent& e) {
+                return nowSeconds() - e.received < .04;
+            });
+            local.assign(hookQueue_.begin(), end);
+            hookQueue_.erase(hookQueue_.begin(), end);
         }
         for (const HookKeyEvent& ev : local) {
-            if (isTypingKey(ev.key)) lastHookTypingTime_ = nowSeconds();
-            setRawKeyState(ev.key, ev.isDown, ev.scanCode);
+            const bool typing = isTypingKey(ev.key);
+            if (ev.isDown && keyboard_.shouldSuppressHookDown(ev.key, ev.received, typing)) {
+                continue;
+            }
+            if (typing) lastHookTypingTime_ = nowSeconds();
+            keyboard_.event(ev.key, false, 0, ev.isDown, ev.scanCode, ev.vk, ev.tick, ev.received, typing);
+            recomputeUnifiedKeys(ev.key, ev.scanCode);
         }
     }
 
@@ -146,7 +160,7 @@ public:
         // Keyboard (Generic Desktop 0x01, Usage 0x06)
         rid[0].usUsagePage = 0x01;
         rid[0].usUsage = 0x06;
-        rid[0].dwFlags = RIDEV_INPUTSINK;
+        rid[0].dwFlags = RIDEV_INPUTSINK | RIDEV_DEVNOTIFY;
         rid[0].hwndTarget = hwnd;
         // Mouse (Generic Desktop 0x01, Usage 0x02)
         rid[1].usUsagePage = 0x01;
@@ -169,55 +183,38 @@ public:
     }
 
     bool isTabletConnected() const {
-        if (tabletHardwareFound_) return true;
-        if (lastTabletEventTime_ <= 0.0) return false;
-        double now = nowSeconds();
-        if (now - lastTabletEventTime_ >= 20.0) return false;
-        // If no external physical tablet is connected and regular mouse input resumed, return cleanly to mouse
-        if (lastRegularMouseEventTime_ > lastTabletEventTime_ + 1.2) return false;
-        return true;
+        tabletfilter::ArbitrationState st;
+        st.whitelistedHardwarePresent = tabletHardwareFound_;
+        st.hardwareDetectedTime = tabletHardwareDetectedTime_;
+        st.lastTabletEventTime = lastTabletEventTime_;
+        st.lastRegularMouseEventTime = lastRegularMouseEventTime_;
+        return tabletfilter::isTabletModeActive(st, nowSeconds());
     }
 
     static bool isKnownTabletVid(DWORD vid) {
-        switch (vid) {
-            case 0x056A: // Wacom
-            case 0x256C: // Huion / Gaomon
-            case 0x28BD: // XP-Pen / UGEE
-            case 0x5543: // UC-Logic / UGEE
-            case 0x2FEB: // Veikk
-            case 0x2179: // Hanvon
-            case 0x33F8: // Xencelabs
-            case 0x2FBB: // Parblo
-                return true;
-            default: return false;
-        }
+        return tabletfilter::isWhitelistedTabletVid(static_cast<uint32_t>(vid));
     }
 
     static bool isExcludedNonTabletVid(DWORD vid) {
-        switch (vid) {
-            case 0x05AC: // Apple USB
-            case 0x004C: // Apple Bluetooth (Magic Trackpad)
-            case 0x1B96: // N-Trig built-in laptop touchscreen
-            case 0x045E: // Microsoft Surface built-in digitizer
-            case 0x06CB: // Synaptics Precision Touchpad
-            case 0x04F3: // ELAN laptop touchpad/touchscreen
-            case 0x0488: // Cirque touchpad
-            case 0x27C6: // Goodix touchscreen
-            case 0x222A: // ILI Technology touchscreen
-                return true;
-            default: return false;
-        }
+        return tabletfilter::isBlacklistedNonTabletVid(static_cast<uint32_t>(vid));
     }
 
-    static bool isExternalPhysicalDevicePath(HANDLE hDevice) {
+    static std::wstring getRawInputDevicePath(HANDLE hDevice) {
         UINT nameLen = 0;
         if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, nullptr, &nameLen) != 0 || nameLen == 0) {
-            return false;
+            return {};
         }
         std::wstring path(nameLen, L'\0');
         if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, path.data(), &nameLen) == (UINT)-1) {
-            return false;
+            return {};
         }
+        while (!path.empty() && path.back() == L'\0') path.pop_back();
+        return path;
+    }
+
+    static bool isExternalPhysicalPathString(const std::wstring& rawPath) {
+        if (rawPath.empty()) return false;
+        std::wstring path = rawPath;
         for (wchar_t& ch : path) ch = (wchar_t)towupper(ch);
         // Reject virtual / root-enumerated / ACPI / I2C built-in laptop digitizers & remote-desktop virtual HIDs
         if (path.find(L"ROOT#") != std::wstring::npos ||
@@ -237,43 +234,80 @@ public:
                 path.find(L"BTH") != std::wstring::npos);
     }
 
-    static bool isExternalTabletDevice(HANDLE hDevice) {
+    static bool isExternalPhysicalDevicePath(HANDLE hDevice) {
+        return isExternalPhysicalPathString(getRawInputDevicePath(hDevice));
+    }
+
+    // Read real HID product string dynamically from hid.dll without extra link dependencies
+    // (compatible with both MSVC and MinGW, zero binary size bloat).
+    static std::string readHidProductNameUtf8(const std::wstring& devicePath) {
+        if (devicePath.empty()) return {};
+        using HidDGetProductStringFn = BOOLEAN (WINAPI*)(HANDLE, PVOID, ULONG);
+        static const HidDGetProductStringFn s_getProductString = []() -> HidDGetProductStringFn {
+            HMODULE mod = LoadLibraryW(L"hid.dll");
+            if (!mod) return nullptr;
+            return reinterpret_cast<HidDGetProductStringFn>(
+                reinterpret_cast<void*>(GetProcAddress(mod, "HidD_GetProductString")));
+        }();
+        if (!s_getProductString) return {};
+
+        HANDLE hFile = CreateFileW(
+            devicePath.c_str(),
+            0,
+            FILE_SHARE_READ | FILE_SHARE_WRITE,
+            nullptr,
+            OPEN_EXISTING,
+            0,
+            nullptr);
+        if (hFile == INVALID_HANDLE_VALUE) return {};
+
+        wchar_t wbuf[128] = {};
+        BOOLEAN ok = s_getProductString(hFile, wbuf, static_cast<ULONG>(sizeof(wbuf)));
+        CloseHandle(hFile);
+        if (!ok || wbuf[0] == L'\0') return {};
+        wbuf[127] = L'\0';
+
+        int bytes = WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, nullptr, 0, nullptr, nullptr);
+        if (bytes <= 1) return {};
+        std::string out(static_cast<size_t>(bytes - 1), '\0');
+        WideCharToMultiByte(CP_UTF8, 0, wbuf, -1, out.data(), bytes, nullptr, nullptr);
+        return out;
+    }
+
+    static bool buildTabletDescriptor(HANDLE hDevice, tabletfilter::DeviceDescriptor& outDesc, std::string& outName) {
         RID_DEVICE_INFO info = {};
         info.cbSize = sizeof(info);
         UINT cb = sizeof(info);
         if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICEINFO, &info, &cb) == (UINT)-1) return false;
         if (info.dwType != RIM_TYPEHID) return false;
-        if (isExcludedNonTabletVid(info.hid.dwVendorId)) return false;
-        if (!isExternalPhysicalDevicePath(hDevice)) return false;
-        // Known dedicated graphics tablet vendor: require Digitizer (0x0D) or vendor-specific (>= 0xFF00) interface
-        if (isKnownTabletVid(info.hid.dwVendorId)) {
-            return info.hid.usUsagePage == 0x0D || info.hid.usUsagePage >= 0xFF00;
-        }
-        // Unknown external USB/BT vendor: require EXPLICIT Pen usage (0x02) — NEVER generic Digitizer (0x01) / TouchScreen (0x04) / TouchPad (0x05)
-        return info.hid.usUsagePage == 0x0D && info.hid.usUsage == 0x02;
+        if (tabletfilter::isBlacklistedNonTabletVid(static_cast<uint32_t>(info.hid.dwVendorId))) return false;
+        const std::wstring path = getRawInputDevicePath(hDevice);
+        if (!isExternalPhysicalPathString(path)) return false;
+
+        outName = readHidProductNameUtf8(path);
+        outDesc.vendorId = static_cast<uint32_t>(info.hid.dwVendorId);
+        outDesc.productName = outName;
+        outDesc.isExternalPhysical = true;
+        outDesc.isDigitizerOrVendorTabletInterface = (info.hid.usUsagePage == 0x0D || info.hid.usUsagePage >= 0xFF00);
+        outDesc.isExplicitPenInterface = (info.hid.usUsagePage == 0x0D && info.hid.usUsage == 0x02);
+        return true;
+    }
+
+    static bool isExternalTabletDevice(HANDLE hDevice) {
+        tabletfilter::DeviceDescriptor desc;
+        std::string name;
+        if (!buildTabletDescriptor(hDevice, desc, name)) return false;
+        return tabletfilter::canStaticEnumActivateTablet(desc);
     }
 
     static bool isVerifiedPenEventDevice(HANDLE hDevice) {
-        RID_DEVICE_INFO info = {};
-        info.cbSize = sizeof(info);
-        UINT cb = sizeof(info);
-        if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICEINFO, &info, &cb) == (UINT)-1) return false;
-        if (info.dwType != RIM_TYPEHID) return false;
-        if (info.hid.usUsagePage != 0x0D || info.hid.usUsage != 0x02) return false;
-        UINT nameLen = 0;
-        if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, nullptr, &nameLen) == 0 && nameLen > 0) {
-            std::wstring path(nameLen, L'\0');
-            if (GetRawInputDeviceInfoW(hDevice, RIDI_DEVICENAME, path.data(), &nameLen) != (UINT)-1) {
-                for (wchar_t& ch : path) ch = (wchar_t)towupper(ch);
-                if (path.find(L"ROOT#") != std::wstring::npos ||
-                    path.find(L"VIRTUAL") != std::wstring::npos ||
-                    path.find(L"VHID") != std::wstring::npos ||
-                    path.find(L"RDP_") != std::wstring::npos) {
-                    return false;
-                }
-            }
-        }
-        return true;
+        tabletfilter::DeviceDescriptor desc;
+        std::string name;
+        if (!buildTabletDescriptor(hDevice, desc, name)) return false;
+        // Live Raw Input HID pen reports must come from an explicit Digitizer Pen (0x0D/0x02) interface
+        // on a non-blacklisted external device.
+        if (!desc.isExplicitPenInterface) return false;
+        return tabletfilter::canAcceptLivePenEvent(desc);
     }
 
     void refreshTabletPresence(double now) {
@@ -296,6 +330,9 @@ public:
                 break;
             }
         }
+        if (found && !tabletHardwareFound_) {
+            tabletHardwareDetectedTime_ = now;
+        }
         tabletHardwareFound_ = found;
     }
 
@@ -304,9 +341,8 @@ public:
     /// secure desktop was up) never reach us, so stale state would otherwise pin the cat's paws.
     void resetAllState() {
         std::vector<PhysicalKey> held(activeKeys.begin(), activeKeys.end());
-        rawKeys_.clear();
-        asyncKeys_.clear();
-        rawKeyDownTime_.clear();
+        keyboard_.reset();
+        { std::lock_guard<std::mutex> lk(hookQueueMu_); hookQueue_.clear(); }
         for (PhysicalKey k : held) recomputeUnifiedKeys(k);
         activeKeys.clear();
         pressedOrder.clear();
@@ -363,14 +399,21 @@ public:
         if (raw->header.dwType == RIM_TYPEKEYBOARD) {
             const RAWKEYBOARD& kb = raw->data.keyboard;
             // Ignore synthetic overrun / pause prefix
-            if (kb.MakeCode == 0 && kb.VKey == 0xFF) return;
-            PhysicalKey key = mapRawInputKey(kb.MakeCode, kb.Flags, kb.VKey);
+            if (!wininput::validPacket(kb.MakeCode, kb.VKey)) return;
+            // Resolve by system-mapped VKey first so registry Scancode Map / remappers
+            // stay unified across Raw Input, WH_KEYBOARD_LL, and GetAsyncKeyState.
+            PhysicalKey key = mapMappedVirtualKey(kb.MakeCode, kb.Flags, kb.VKey);
             if (key == PhysicalKey::None) return;
 
             bool isBreak = (kb.Flags & RI_KEY_BREAK) != 0;
             lastRawKbTime_ = nowSeconds();
-            if (isTypingKey(key)) lastRawTypingTime_ = lastRawKbTime_;
-            setRawKeyState(key, !isBreak, kb.MakeCode | ((kb.Flags & RI_KEY_E0) ? 0xe000 : 0) | ((kb.Flags & RI_KEY_E1) ? 0xe100 : 0));
+            const bool typing = isTypingKey(key);
+            if (typing) lastRawTypingTime_ = lastRawKbTime_;
+            UINT scan = wininput::normalizeScan(kb.MakeCode, (kb.Flags & RI_KEY_E0) != 0, (kb.Flags & RI_KEY_E1) != 0);
+            const UINT mappedVk = static_cast<UINT>(physicalKeyToVk(key));
+            keyboard_.event(key, true, reinterpret_cast<uintptr_t>(raw->header.hDevice), !isBreak,
+                            scan, mappedVk, static_cast<DWORD>(GetMessageTime()), lastRawKbTime_, typing);
+            recomputeUnifiedKeys(key, scan);
         } else if (raw->header.dwType == RIM_TYPEMOUSE) {
             const RAWMOUSE& m = raw->data.mouse;
             double now = nowSeconds();
@@ -381,7 +424,9 @@ public:
                 lastMouseMoveTime = now;
                 lastRegularMouseEventTime_ = now;
             }
-            if (m.usButtonFlags != 0) lastRegularMouseEventTime_ = now;
+            if (m.usButtonFlags != 0 && (m.usFlags & MOUSE_MOVE_ABSOLUTE) == 0 && raw->header.hDevice != nullptr) {
+                lastRegularMouseEventTime_ = now;
+            }
             bool swapped = isMouseButtonsSwapped();
             int primaryBtn = swapped ? 1 : 0;
             int secondaryBtn = swapped ? 0 : 1;
@@ -419,6 +464,7 @@ public:
 
     /// Called at 60Hz from main loop to compute smooth cursor velocity (works in desktop & locked-cursor games!).
     void pollMouse(float dt) {
+        drainHookEvents();
         double now = nowSeconds();
         if (now - lastTabletScanTime_ > 2.5) {
             refreshTabletPresence(now);
@@ -442,9 +488,9 @@ public:
             lastMouseMoveTime = nowSeconds();
             mouseVelocity.x = dx / dt;
             mouseVelocity.y = dy / dt;
+            huntdizzy::clampMouseVelocity(mouseVelocity.x, mouseVelocity.y);
         } else {
-            mouseVelocity.x *= 0.82f;
-            mouseVelocity.y *= 0.82f;
+            huntdizzy::decayMouseVelocity(mouseVelocity.x, mouseVelocity.y, dt);
         }
 
         now = nowSeconds();
@@ -458,69 +504,13 @@ public:
         return (int)recentKeyTimes_.size() * 6;
     }
 
+    void removeKeyboardDevice(HANDLE device) {
+        for (auto key : keyboard_.removeDevice(reinterpret_cast<uintptr_t>(device), nowSeconds()))
+            recomputeUnifiedKeys(key);
+    }
+
     void invalidateDeviceCache() {
         verifiedPenDeviceCache_.clear();
-    }
-
-private:
-    struct HookKeyEvent {
-        PhysicalKey key;
-        bool isDown;
-        UINT scanCode;
-    };
-
-    void enqueueHookKeyEvent(PhysicalKey key, bool isDown, UINT scanCode) {
-        {
-            std::lock_guard<std::mutex> lk(hookQueueMu_);
-            if (hookQueue_.size() < 256) {
-                hookQueue_.push_back({key, isDown, scanCode});
-            }
-        }
-        HWND h = hookNotifyHwnd_.load(std::memory_order_relaxed);
-        if (h) PostMessageW(h, WM_HOOK_KEY_EVENT, 0, 0);
-    }
-
-    std::thread hookThread_;
-    std::atomic<DWORD> hookThreadId_{0};
-    std::atomic<bool> kbHookActive_{false};
-    std::atomic<HWND> hookNotifyHwnd_{nullptr};
-    std::mutex hookQueueMu_;
-    std::vector<HookKeyEvent> hookQueue_;
-
-    std::deque<double> recentKeyTimes_;
-    std::unordered_set<PhysicalKey> rawKeys_;
-    std::unordered_set<PhysicalKey> asyncKeys_;
-    std::unordered_map<PhysicalKey, double> rawKeyDownTime_;
-    std::unordered_map<HANDLE, bool> verifiedPenDeviceCache_;
-    double lastRawKbTime_ = 0.0;
-    double lastRawTypingTime_ = -10.0;
-    double lastHookTypingTime_ = -10.0;
-    double lastFallbackTypingTime_ = -10.0;
-    double nextKeyboardRecoveryTime_ = 0.0;
-    double lastRawMouseTime_ = 0.0;
-    double lastRawLeftBtnTime_ = 0.0;
-    double lastRawRightBtnTime_ = 0.0;
-    double lastRawOtherBtnTime_ = 0.0;
-    bool tabletHardwareFound_ = false;
-    double lastTabletEventTime_ = 0.0;
-    double lastRegularMouseEventTime_ = 0.0;
-    double lastTabletScanTime_ = 0.0;
-
-    static bool isTypingKey(PhysicalKey key) {
-        int vk = physicalKeyToVk(key);
-        return (vk >= 'A' && vk <= 'Z') || vk == VK_BACK || vk == VK_DELETE;
-    }
-
-    void setRawKeyState(PhysicalKey key, bool isDown, UINT scanCode) {
-        if (isDown) {
-            rawKeys_.insert(key);
-            rawKeyDownTime_[key] = nowSeconds();
-        } else {
-            rawKeys_.erase(key);
-            asyncKeys_.erase(key);
-            rawKeyDownTime_.erase(key);
-        }
-        recomputeUnifiedKeys(key, scanCode);
     }
 
     static int physicalKeyToVk(PhysicalKey k) {
@@ -563,6 +553,57 @@ private:
         }
     }
 
+private:
+    struct HookKeyEvent {
+        PhysicalKey key;
+        bool isDown;
+        UINT scanCode;
+        UINT vk;
+        DWORD tick;
+        double received;
+    };
+
+    void enqueueHookKeyEvent(PhysicalKey key, bool isDown, UINT scanCode, UINT vk, DWORD tick) {
+        {
+            std::lock_guard<std::mutex> lk(hookQueueMu_);
+            if (hookQueue_.size() < 256) {
+                hookQueue_.push_back({key, isDown, scanCode, vk, tick, nowSeconds()});
+            }
+        }
+        HWND h = hookNotifyHwnd_.load(std::memory_order_relaxed);
+        if (h) PostMessageW(h, WM_HOOK_KEY_EVENT, 0, 0);
+    }
+
+    std::thread hookThread_;
+    std::atomic<DWORD> hookThreadId_{0};
+    std::atomic<bool> kbHookActive_{false};
+    std::atomic<HWND> hookNotifyHwnd_{nullptr};
+    std::mutex hookQueueMu_;
+    std::vector<HookKeyEvent> hookQueue_;
+
+    std::deque<double> recentKeyTimes_;
+    wininput::KeyboardState<PhysicalKey> keyboard_;
+    std::unordered_map<HANDLE, bool> verifiedPenDeviceCache_;
+    double lastRawKbTime_ = 0.0;
+    double lastRawTypingTime_ = -10.0;
+    double lastHookTypingTime_ = -10.0;
+    double lastFallbackTypingTime_ = -10.0;
+    double nextKeyboardRecoveryTime_ = 0.0;
+    double lastRawMouseTime_ = 0.0;
+    double lastRawLeftBtnTime_ = 0.0;
+    double lastRawRightBtnTime_ = 0.0;
+    double lastRawOtherBtnTime_ = 0.0;
+    bool tabletHardwareFound_ = false;
+    double tabletHardwareDetectedTime_ = 0.0;
+    double lastTabletEventTime_ = 0.0;
+    double lastRegularMouseEventTime_ = 0.0;
+    double lastTabletScanTime_ = 0.0;
+
+    static bool isTypingKey(PhysicalKey key) {
+        int vk = physicalKeyToVk(key);
+        return (vk >= 'A' && vk <= 'Z') || vk == VK_BACK || vk == VK_DELETE;
+    }
+
     void pollAsyncFallback(double now) {
         struct VkEntry { int vk; PhysicalKey key; };
         static constexpr VkEntry kTable[] = {
@@ -597,42 +638,14 @@ private:
             {VK_OEM_3, PhysicalKey::Grave}, {VK_DELETE, PhysicalKey::ForwardDelete}
         };
 
-        bool rawIdle = (now - lastRawKbTime_) > 0.20;
+        // Raw Input and WH_KEYBOARD_LL now unify on the system-mapped virtual key (e.vk),
+        // so GetAsyncKeyState(e.vk) directly matches both registry Scancode Map and custom layouts.
         for (const auto& e : kTable) {
-            bool isDown = (GetAsyncKeyState(e.vk) & 0x8000) != 0;
-            bool inRaw = rawKeys_.count(e.key) > 0;
-            bool inAsync = asyncKeys_.count(e.key) > 0;
-            if (isDown && !inRaw && !inAsync) {
-                if (isTypingKey(e.key)) lastFallbackTypingTime_ = now;
-                asyncKeys_.insert(e.key);
-                recomputeUnifiedKeys(e.key);
-            }
-        }
-
-        // Verify every currently active/raw/async key (including keys not mapped in kTable or lost under UIPI/focus shifts).
-        std::vector<PhysicalKey> tracked;
-        tracked.reserve(activeKeys.size() + rawKeys_.size() + asyncKeys_.size());
-        for (PhysicalKey k : activeKeys) tracked.push_back(k);
-        for (PhysicalKey k : rawKeys_) if (!activeKeys.count(k)) tracked.push_back(k);
-        for (PhysicalKey k : asyncKeys_) if (!activeKeys.count(k) && !rawKeys_.count(k)) tracked.push_back(k);
-
-        for (PhysicalKey k : tracked) {
-            int vk = physicalKeyToVk(k);
-            bool isDown = (vk != 0) ? ((GetAsyncKeyState(vk) & 0x8000) != 0) : false;
-            bool inRaw = rawKeys_.count(k) > 0;
-            bool inAsync = asyncKeys_.count(k) > 0;
-            double downAge = 1e9;
-            if (auto it = rawKeyDownTime_.find(k); it != rawKeyDownTime_.end()) {
-                downAge = now - it->second;
-            }
-            bool rawStale = inRaw && (rawIdle || downAge > 0.20);
-            bool capStale = (k == PhysicalKey::CapsLock) && (downAge > 0.45);
-            if (capStale || (!isDown && (inAsync || rawStale || (!inRaw && activeKeys.count(k) > 0)))) {
-                asyncKeys_.erase(k);
-                rawKeys_.erase(k);
-                rawKeyDownTime_.erase(k);
-                recomputeUnifiedKeys(k);
-            }
+            bool down = (GetAsyncKeyState(e.vk) & 0x8000) != 0;
+            bool was = keyboard_.active(e.key);
+            keyboard_.poll(e.key, down, now);
+            if (!was && keyboard_.active(e.key) && isTypingKey(e.key)) lastFallbackTypingTime_ = now;
+            recomputeUnifiedKeys(e.key);
         }
 
         // Reconcile each mouse button using its own button-event timestamp (not cursor motion!).
@@ -664,15 +677,17 @@ private:
 
     void recomputeUnifiedKeys(PhysicalKey key, UINT scanCode = 0) {
         bool wasActive = activeKeys.count(key) > 0;
-        bool isNowActive = (rawKeys_.count(key) > 0) || (asyncKeys_.count(key) > 0);
+        bool isNowActive = keyboard_.active(key);
         if (isNowActive && !wasActive) {
             activeKeys.insert(key);
             pressedOrder.erase(std::remove(pressedOrder.begin(), pressedOrder.end(), key), pressedOrder.end());
             pressedOrder.push_back(key);
             double now = nowSeconds();
             lastKeyActivityTime = now;
-            recentKeyTimes_.push_back(now);
-            totalKeystrokesToday++;
+            if (!suppressStats || !suppressStats()) {
+                recentKeyTimes_.push_back(now);
+                totalKeystrokesToday++;
+            }
             if (onKeyDown) onKeyDown(key, scanCode);
         } else if (!isNowActive && wasActive) {
             activeKeys.erase(key);

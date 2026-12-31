@@ -56,6 +56,7 @@ class WindowsGamepadInput {
         return get;
     }
 
+    bool upstreamSelection = false;
     bool addHid(HANDLE handle, bool collectHints = false) {
         if (hid.find(handle) != hid.end()) return true;
         RID_DEVICE_INFO info{};
@@ -63,7 +64,7 @@ class WindowsGamepadInput {
         UINT len = sizeof(info);
         if (GetRawInputDeviceInfoW(handle,RIDI_DEVICEINFO,&info,&len) == UINT(-1) || info.dwType != RIM_TYPEHID ||
             info.hid.usUsagePage != 1 || (info.hid.usUsage != 4 && info.hid.usUsage != 5)) return false;
-        if (kuropad::blocked(info.hid.dwVendorId,info.hid.dwProductId)) return false;
+        if (!upstreamSelection && kuropad::blocked(info.hid.dwVendorId,info.hid.dwProductId)) return false;
         len = 0;
         if (GetRawInputDeviceInfoW(handle,RIDI_DEVICENAME,nullptr,&len) == UINT(-1) || !len) return false;
         std::wstring path(len,L'\0');
@@ -207,6 +208,14 @@ class WindowsGamepadInput {
     }
 
 public:
+    // Both implementations arbitrate by activity. Only the fork filters flight pedals.
+    void setUpstreamSelection(bool upstream) {
+        if (upstream == upstreamSelection) return;
+        upstreamSelection = upstream;
+        hid.clear();
+        activeHid = nullptr;
+        nextScan = 0;
+    }
     void start(HWND window) {
         RAWINPUTDEVICE devices[] = {{1,4,RIDEV_INPUTSINK|RIDEV_DEVNOTIFY,window},
                                     {1,5,RIDEV_INPUTSINK|RIDEV_DEVNOTIFY,window}};

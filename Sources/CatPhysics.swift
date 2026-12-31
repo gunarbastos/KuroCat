@@ -117,6 +117,81 @@ enum EyeColorTheme: String, CaseIterable {
     }
 }
 
+/// Shared outline color presets, strict #RRGGBB parsing, and safe fallback (#FFFFFF).
+enum OutlineColor {
+    struct Preset {
+        let hex: String
+        let zh: String
+        let en: String
+        let ru: String
+        var localizedName: String { L(zh, en, ru) }
+    }
+
+    static let defaultHex = "#FFFFFF"
+
+    static let presets: [Preset] = [
+        Preset(hex: "#FFFFFF", zh: "纯白", en: "Pure White", ru: "Белый"),
+        Preset(hex: "#1F2328", zh: "墨黑", en: "Ink Black", ru: "Чёрный"),
+        Preset(hex: "#6B4F3B", zh: "暖棕", en: "Warm Brown", ru: "Тёплый коричневый"),
+        Preset(hex: "#9CA3AF", zh: "浅灰", en: "Cool Gray", ru: "Светло-серый"),
+        Preset(hex: "#E6A23C", zh: "奶油金", en: "Cream Gold", ru: "Золотистый"),
+    ]
+
+    private static func hexNibble(_ byte: UInt8) -> Int? {
+        switch byte {
+        case 48...57: return Int(byte - 48)       // '0'...'9'
+        case 65...70: return Int(byte - 65 + 10)  // 'A'...'F'
+        case 97...102: return Int(byte - 97 + 10) // 'a'...'f'
+        default: return nil
+        }
+    }
+
+    /// Strictly parses a 6-digit `#RRGGBB` hex string (ignoring surrounding ASCII whitespace).
+    static func parseRGB(_ raw: String) -> (r: UInt8, g: UInt8, b: UInt8)? {
+        let trimmed = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        let bytes = Array(trimmed.utf8)
+        guard bytes.count == 7, bytes[0] == 35 else { return nil } // '#'
+        var nib = [Int](repeating: 0, count: 6)
+        for i in 0..<6 {
+            guard let v = hexNibble(bytes[i + 1]) else { return nil }
+            nib[i] = v
+        }
+        return (
+            UInt8((nib[0] << 4) | nib[1]),
+            UInt8((nib[2] << 4) | nib[3]),
+            UInt8((nib[4] << 4) | nib[5])
+        )
+    }
+
+    static func formatHex(r: UInt8, g: UInt8, b: UInt8) -> String {
+        String(format: "#%02X%02X%02X", r, g, b)
+    }
+
+    /// Normalizes a hex string to uppercase `#RRGGBB`, falling back to `#FFFFFF` if invalid.
+    static func normalizeHex(_ raw: String?) -> String {
+        guard let raw, let rgb = parseRGB(raw) else { return defaultHex }
+        return formatHex(r: rgb.r, g: rgb.g, b: rgb.b)
+    }
+
+    static func nsColor(_ hex: String, alpha: CGFloat = 0.96) -> NSColor {
+        let rgb = parseRGB(hex) ?? (255, 255, 255)
+        return NSColor(
+            srgbRed: CGFloat(rgb.r) / 255.0,
+            green: CGFloat(rgb.g) / 255.0,
+            blue: CGFloat(rgb.b) / 255.0,
+            alpha: alpha
+        )
+    }
+
+    static func hexString(from color: NSColor) -> String {
+        guard let c = color.usingColorSpace(.sRGB) else { return defaultHex }
+        let r = UInt8(max(0, min(255, Int((c.redComponent * 255.0).rounded()))))
+        let g = UInt8(max(0, min(255, Int((c.greenComponent * 255.0).rounded()))))
+        let b = UInt8(max(0, min(255, Int((c.blueComponent * 255.0).rounded()))))
+        return formatHex(r: r, g: g, b: b)
+    }
+}
+
 final class CatSettings {
     static let shared = CatSettings()
 
@@ -162,6 +237,31 @@ final class CatSettings {
     var marqueeMode: KeyboardMarqueeMode {
         didSet { UserDefaults.standard.set(marqueeMode.rawValue, forKey: "KuroCat.MarqueeMode") }
     }
+    /// Optional mechanical keyboard sound: 0 = off, 1 = linear, 2 = tactile, 3 = clicky.
+    var keySoundProfile: Int {
+        didSet { UserDefaults.standard.set(keySoundProfile, forKey: "KuroCat.KeySoundProfile") }
+    }
+    /// Unified sound volume (key sound + purr), 0...100.
+    var keySoundVolume: Int {
+        didSet {
+            UserDefaults.standard.set(keySoundVolume, forKey: "KuroCat.KeySoundVolume")
+            if purrVolume != keySoundVolume {
+                purrVolume = keySoundVolume
+            }
+        }
+    }
+    /// Cozy cat purring sound: 0 = off (default), 1 = pet/sleep, 2 = always ambient white noise (stops on anger/dizzy).
+    var purrMode: Int {
+        didSet { UserDefaults.standard.set(purrMode, forKey: "KuroCat.PurrMode") }
+    }
+    /// Cat purr volume, 0...100.
+    var purrVolume: Int {
+        didSet { UserDefaults.standard.set(purrVolume, forKey: "KuroCat.PurrVolume") }
+    }
+    /// 换肤时的动画：新猫从左侧滑入 → 两只猫顶头 → 旧猫从右侧滑出
+    var skinSwapAnimation: Bool {
+        didSet { UserDefaults.standard.set(skinSwapAnimation, forKey: "KuroCat.SkinSwapAnimation") }
+    }
     var levelKeyboard: Bool {
         didSet {
             UserDefaults.standard.set(levelKeyboard, forKey: "KuroCat.LevelKeyboard")
@@ -184,6 +284,43 @@ final class CatSettings {
     var autoHeadphonesOnMusic: Bool {
         didSet { UserDefaults.standard.set(autoHeadphonesOnMusic, forKey: "KuroCat.AutoHeadphonesOnMusic") }
     }
+    /// Automatically mute cat purring while music is playing or a fullscreen app / game mode is active (default ON).
+    /// Never mutates persisted purrMode / purrVolume.
+    var autoMutePurrOnMediaOrGame: Bool {
+        didSet { UserDefaults.standard.set(autoMutePurrOnMediaOrGame, forKey: "KuroCat.AutoMutePurr") }
+    }
+    /// One-click Game Mode: temporarily links mute purr + always hold mouse + lock eyes center without overwriting persisted settings.
+    var gameMode: Bool {
+        didSet { UserDefaults.standard.set(gameMode, forKey: "KuroCat.GameMode") }
+    }
+    /// 0 = Auto (default), 1 = Always hold mouse (#93), 2 = Never hold mouse (#129)
+    var mouseHoldMode: Int {
+        didSet {
+            let clamped = KuroUxBehavior.clampMouseHoldMode(mouseHoldMode).rawValue
+            if mouseHoldMode != clamped { mouseHoldMode = clamped; return }
+            UserDefaults.standard.set(clamped, forKey: "KuroCat.MouseHoldMode")
+        }
+    }
+    /// 0 = Default (45s), 1 = Long (3 min), 2 = VeryLong (5 min), 3 = Never auto-sleep (#129)
+    var sleepDelayMode: Int {
+        didSet {
+            let clamped = KuroUxBehavior.clampSleepDelayMode(sleepDelayMode).rawValue
+            if sleepDelayMode != clamped { sleepDelayMode = clamped; return }
+            UserDefaults.standard.set(clamped, forKey: "KuroCat.SleepDelayMode")
+        }
+    }
+    /// Lock eyes & head gaze to center instead of following cursor/keys (#98)
+    var lockGazeCenter: Bool {
+        didSet { UserDefaults.standard.set(lockGazeCenter, forKey: "KuroCat.LockGazeCenter") }
+    }
+    /// Floating keycap/mouse/gamepad badge scale percentage [75, 200], default 100 (#191 / #122)
+    var keyBadgeScalePct: Int {
+        didSet {
+            let clamped = KuroUxBehavior.clampKeyBadgeScalePct(keyBadgeScalePct)
+            if keyBadgeScalePct != clamped { keyBadgeScalePct = clamped; return }
+            UserDefaults.standard.set(clamped, forKey: "KuroCat.KeyBadgeScalePct")
+        }
+    }
     /// When true, automatic startup update checks stay silent (user clicked "暂不更新"); manual check still works
     var suppressAutoUpdatePrompt: Bool {
         didSet { UserDefaults.standard.set(suppressAutoUpdatePrompt, forKey: "KuroCat.SuppressAutoUpdatePrompt") }
@@ -196,6 +333,10 @@ final class CatSettings {
     var tabletMode: Int {
         didSet { UserDefaults.standard.set(tabletMode, forKey: "KuroCat.TabletMode") }
     }
+    /// 0 = Auto (trackpad when a trackpad is present and no mouse is), 1 = Always show trackpad, 2 = Always show mouse
+    var trackpadMode: Int {
+        didSet { UserDefaults.standard.set(trackpadMode, forKey: "KuroCat.TrackpadMode") }
+    }
     var flipHorizontal: Bool {
         didSet { UserDefaults.standard.set(flipHorizontal, forKey: "KuroCat.FlipHorizontal") }
     }
@@ -203,9 +344,17 @@ final class CatSettings {
     var rotationDeg: CGFloat {
         didSet { UserDefaults.standard.set(Double(rotationDeg), forKey: "KuroCat.RotationDeg") }
     }
-    /// Sticker-style crisp white outer outline around the cat (optional in Settings)
+    /// Sticker-style outer outline toggle around the cat (optional in Settings)
     var whiteOutline: Bool {
         didSet { UserDefaults.standard.set(whiteOutline, forKey: "KuroCat.WhiteOutline") }
+    }
+    /// Outer outline color in canonical `#RRGGBB` format (defaults to `#FFFFFF`).
+    var outlineColor: String {
+        didSet {
+            let norm = OutlineColor.normalizeHex(outlineColor)
+            if outlineColor != norm { outlineColor = norm; return }
+            UserDefaults.standard.set(norm, forKey: "KuroCat.OutlineColor")
+        }
     }
     /// Fast-typing angry expression toggle (optional in Settings)
     var enableAnger: Bool {
@@ -231,6 +380,13 @@ final class CatSettings {
     var petInteraction: Bool {
         didSet { UserDefaults.standard.set(petInteraction, forKey: "KuroCat.PetInteraction") }
     }
+    var upstreamPurr: Bool {
+        didSet { UserDefaults.standard.set(upstreamPurr, forKey: "KuroCat.UpstreamPurr") }
+    }
+    var upstreamGamepad: Bool {
+        didSet { UserDefaults.standard.set(upstreamGamepad, forKey: "KuroCat.UpstreamGamepad") }
+    }
+    var activePurrMode: Int { upstreamPurr ? purrMode : (purrSound ? 1 : 0) }
     var purrSound: Bool {
         didSet { UserDefaults.standard.set(purrSound, forKey: "KuroCat.PurrSound") }
     }
@@ -239,10 +395,6 @@ final class CatSettings {
     }
     var fullScreenOverlay: Bool {
         didSet { UserDefaults.standard.set(fullScreenOverlay, forKey: "KuroCat.FullScreenOverlay") }
-    }
-    /// Show a toast pill above the cat's head at every whole hour (HH:00)
-    var hourlyAnnouncement: Bool {
-        didSet { UserDefaults.standard.set(hourlyAnnouncement, forKey: "KuroCat.HourlyAnnouncement") }
     }
     var scale: CGFloat {
         didSet { UserDefaults.standard.set(Double(scale), forKey: "KuroCat.Scale") }
@@ -322,18 +474,41 @@ final class CatSettings {
         combineControllerKeyboard = d.object(forKey: "KuroCat.CombineControllerKeyboard") as? Bool ?? false
         keyboardMarquee = d.object(forKey: "KuroCat.KeyboardMarquee") as? Bool ?? true
         marqueeMode = KeyboardMarqueeMode(rawValue: d.object(forKey: "KuroCat.MarqueeMode") as? Int ?? 3) ?? .all
+        keySoundProfile = max(0, min(4, d.object(forKey: "KuroCat.KeySoundProfile") as? Int ?? 0))
+        upstreamPurr = d.bool(forKey: "KuroCat.UpstreamPurr")
+        upstreamGamepad = d.bool(forKey: "KuroCat.UpstreamGamepad")
+        let oldPurr = d.object(forKey: "KuroCat.PurrSound") as? Bool ?? true
+        purrMode = max(0, min(2, d.object(forKey: "KuroCat.PurrMode") as? Int ?? (oldPurr ? 1 : 0)))
+        let hasKeySoundVol = d.object(forKey: "KuroCat.KeySoundVolume") != nil
+        let hasPurrVol = d.object(forKey: "KuroCat.PurrVolume") != nil
+        var unifiedVol = max(0, min(100, d.object(forKey: "KuroCat.KeySoundVolume") as? Int ?? 60))
+        let savedPurrVol = max(0, min(100, d.object(forKey: "KuroCat.PurrVolume") as? Int ?? 55))
+        if keySoundProfile == 0 && purrMode != 0 && hasPurrVol && (!hasKeySoundVol || unifiedVol == 60) {
+            unifiedVol = savedPurrVol
+        }
+        keySoundVolume = unifiedVol
+        purrVolume = unifiedVol
+        skinSwapAnimation = d.object(forKey: "KuroCat.SkinSwapAnimation") as? Bool ?? true
         levelKeyboard = d.object(forKey: "KuroCat.LevelKeyboard") as? Bool ?? true
         KeyboardLayout.levelKeyboard = levelKeyboard
         obsCaptureMode = d.object(forKey: "KuroCat.OBSCaptureMode") as? Int ?? 0
         obsHideDesktop = d.object(forKey: "KuroCat.OBSHideDesktop") as? Bool ?? false
         autoHideFullscreen = d.object(forKey: "KuroCat.AutoHideFullscreen") as? Bool ?? false
         autoHeadphonesOnMusic = d.object(forKey: "KuroCat.AutoHeadphonesOnMusic") as? Bool ?? true
+        autoMutePurrOnMediaOrGame = d.object(forKey: "KuroCat.AutoMutePurr") as? Bool ?? true
+        gameMode = d.object(forKey: "KuroCat.GameMode") as? Bool ?? false
+        mouseHoldMode = KuroUxBehavior.clampMouseHoldMode(d.object(forKey: "KuroCat.MouseHoldMode") as? Int ?? 0).rawValue
+        sleepDelayMode = KuroUxBehavior.clampSleepDelayMode(d.object(forKey: "KuroCat.SleepDelayMode") as? Int ?? 0).rawValue
+        lockGazeCenter = d.object(forKey: "KuroCat.LockGazeCenter") as? Bool ?? false
+        keyBadgeScalePct = KuroUxBehavior.clampKeyBadgeScalePct(d.object(forKey: "KuroCat.KeyBadgeScalePct") as? Int ?? 100)
         suppressAutoUpdatePrompt = d.object(forKey: "KuroCat.SuppressAutoUpdatePrompt") as? Bool ?? false
         lastSeenChangelogVersion = d.string(forKey: "KuroCat.LastSeenChangelogVersion") ?? ""
         tabletMode = d.object(forKey: "KuroCat.TabletMode") as? Int ?? 0
+        trackpadMode = d.object(forKey: "KuroCat.TrackpadMode") as? Int ?? 0
         flipHorizontal = d.object(forKey: "KuroCat.FlipHorizontal") as? Bool ?? false
         rotationDeg = CGFloat(d.object(forKey: "KuroCat.RotationDeg") as? Double ?? 0.0)
         whiteOutline = d.object(forKey: "KuroCat.WhiteOutline") as? Bool ?? true
+        outlineColor = OutlineColor.normalizeHex(d.string(forKey: "KuroCat.OutlineColor"))
         enableAnger = d.object(forKey: "KuroCat.EnableAnger") as? Bool ?? true
         enableDragAnimation = d.object(forKey: "KuroCat.EnableDragAnimation") as? Bool ?? true
         language = d.string(forKey: "KuroCat.Language") ?? "zh"
@@ -342,7 +517,6 @@ final class CatSettings {
         alwaysHunt = d.bool(forKey: "KuroCat.AlwaysHunt")
         fullClickThrough = d.object(forKey: "KuroCat.FullClickThrough") as? Bool ?? false
         fullScreenOverlay = d.object(forKey: "KuroCat.FullScreenOverlay") as? Bool ?? true
-        hourlyAnnouncement = d.object(forKey: "KuroCat.HourlyAnnouncement") as? Bool ?? true
         let savedScale = d.double(forKey: "KuroCat.Scale")
         scale = savedScale > 0.3 ? CGFloat(savedScale) : 1.0
         coatTheme = CatCoatTheme(rawValue: d.string(forKey: "KuroCat.CoatTheme") ?? "") ?? .classicBlack
@@ -355,6 +529,115 @@ final class CatSettings {
         customSkin = d.string(forKey: "KuroCat.CustomSkin") ?? ""
         customKeyboard = d.string(forKey: "KuroCat.CustomKeyboard") ?? ""
         customSkinsDirectory = d.string(forKey: SkinLibrary.customDirectoryKey) ?? ""
+    }
+}
+
+// MARK: - Shared v1.10.0 UX & Game-Mode Policy (mirrors shared/UxBehavior.hpp)
+
+enum MouseHoldMode: Int {
+    case auto = 0
+    case always = 1
+    case never = 2
+}
+
+enum SleepDelayMode: Int {
+    case defaultDelay = 0
+    case long = 1
+    case veryLong = 2
+    case never = 3
+}
+
+struct EffectiveUxBehavior {
+    let mouseHoldMode: MouseHoldMode
+    let lockGazeCenter: Bool
+    let suppressPurr: Bool
+}
+
+enum KuroUxBehavior {
+    static let keyBadgeScaleMinPct = 75
+    static let keyBadgeScaleMaxPct = 200
+    static let keyBadgeScaleDefaultPct = 100
+
+    static func clampMouseHoldMode(_ raw: Int) -> MouseHoldMode {
+        MouseHoldMode(rawValue: raw) ?? .auto
+    }
+
+    static func clampSleepDelayMode(_ raw: Int) -> SleepDelayMode {
+        SleepDelayMode(rawValue: raw) ?? .defaultDelay
+    }
+
+    static func sleepDelayEnabled(_ mode: SleepDelayMode) -> Bool {
+        mode != .never
+    }
+
+    static func sleepStartSeconds(_ mode: SleepDelayMode) -> CFTimeInterval {
+        switch mode {
+        case .defaultDelay: return 45.0
+        case .long:         return 180.0
+        case .veryLong:     return 300.0
+        case .never:        return 0.0
+        }
+    }
+
+    static func yawnStartSeconds(_ mode: SleepDelayMode) -> CFTimeInterval {
+        switch mode {
+        case .defaultDelay: return 42.0
+        case .long:         return 177.0
+        case .veryLong:     return 297.0
+        case .never:        return 0.0
+        }
+    }
+
+    static func clampKeyBadgeScalePct(_ pct: Int) -> Int {
+        max(keyBadgeScaleMinPct, min(keyBadgeScaleMaxPct, pct))
+    }
+
+    static func keyBadgeScaleFactor(_ pct: Int) -> CGFloat {
+        CGFloat(clampKeyBadgeScalePct(pct)) / 100.0
+    }
+
+    static func clampBadgeCenter(_ x: CGFloat, _ y: CGFloat, halfW: CGFloat, halfH: CGFloat,
+                                 canvasW: CGFloat = 360.0, canvasH: CGFloat = 320.0) -> CGPoint {
+        let marginX = min(halfW + 3.0, canvasW * 0.48)
+        let marginY = min(halfH + 4.0, canvasH * 0.48)
+        return CGPoint(
+            x: max(marginX, min(canvasW - marginX, x)),
+            y: max(marginY, min(canvasH - marginY, y))
+        )
+    }
+
+    static func resolveEffectiveBehavior(
+        userMouseHold: MouseHoldMode,
+        userLockGazeCenter: Bool,
+        gameModeActive: Bool,
+        autoMutePurrOnMediaOrGame: Bool,
+        isMediaPlaying: Bool,
+        isFullscreenApp: Bool
+    ) -> EffectiveUxBehavior {
+        EffectiveUxBehavior(
+            mouseHoldMode: gameModeActive ? .always : userMouseHold,
+            lockGazeCenter: gameModeActive ? true : userLockGazeCenter,
+            suppressPurr: gameModeActive || (autoMutePurrOnMediaOrGame && (isMediaPlaying || isFullscreenApp))
+        )
+    }
+
+    static func resolveMouseHoldActivity(mode: MouseHoldMode,
+                                         rawMouseRecent: Bool,
+                                         rawMouseActivelyUsed: Bool) -> (recent: Bool, activelyUsed: Bool) {
+        switch mode {
+        case .always: return (true, true)
+        case .never:  return (false, false)
+        case .auto:   return (rawMouseRecent, rawMouseActivelyUsed)
+        }
+    }
+
+    static func shouldPollMusic(autoHeadphonesOnMusic: Bool, purrMode: Int, autoMutePurrOnMediaOrGame: Bool) -> Bool {
+        autoHeadphonesOnMusic || (purrMode != 0 && autoMutePurrOnMediaOrGame)
+    }
+
+    static func shouldPollFullscreen(autoHideFullscreen: Bool, obsHideDesktop: Bool,
+                                     purrMode: Int, autoMutePurrOnMediaOrGame: Bool) -> Bool {
+        (autoHideFullscreen && !obsHideDesktop) || (purrMode != 0 && autoMutePurrOnMediaOrGame)
     }
 }
 
@@ -589,6 +872,102 @@ final class CatPhysics {
         return rotation[marqueeRotationIndex % rotation.count]
     }
 
+    // MARK: - 换肤过渡动画
+
+    enum SkinSwapPhase { case incoming, bump, outgoing }
+
+    /// 一次换肤过渡的进行状态；旧皮肤与瞳色快照保存在结构里，方便同帧画两只猫。
+    struct SkinSwapState {
+        var phase: SkinSwapPhase = .incoming
+        var elapsed: CGFloat = 0
+        var fromSkin: SkinSpec
+        var fromEyeTheme: EyeColorTheme = .neonChartreuse
+        var fromOverrideSkinIris: Bool = false
+    }
+
+    /// 三段时长：新猫滑入 / 顶头 / 旧猫滑出，合计约 2 秒。
+    static let skinSwapIncomingDuration: CGFloat = 0.90
+    static let skinSwapBumpDuration: CGFloat = 0.50
+    static let skinSwapOutgoingDuration: CGFloat = 0.60
+    static let skinSwapTotalDuration = skinSwapIncomingDuration + skinSwapBumpDuration + skinSwapOutgoingDuration
+
+    private(set) var skinSwap: SkinSwapState?
+    var isSkinSwapping: Bool { skinSwap != nil }
+    /// 上一帧使用的皮肤与瞳色，用来侦测换肤并保留旧外观。
+    private var lastRenderSkin: SkinSpec?
+    private var lastRenderEyeTheme: EyeColorTheme = .neonChartreuse
+    private var lastRenderOverrideSkinIris: Bool = false
+    private var lastSkinSwapWakeTime: CFTimeInterval = 0
+
+    /// 启动时记录初始皮肤，避免首次切换皮肤前 `lastRenderSkin` 为空。
+    func seedSkinSwap(_ skin: SkinSpec, eyeTheme: EyeColorTheme, overrideSkinIris: Bool) {
+        lastRenderSkin = skin
+        lastRenderEyeTheme = eyeTheme
+        lastRenderOverrideSkinIris = overrideSkinIris
+        skinSwap = nil
+    }
+
+    /// 切换皮肤后立刻同步换肤状态，避免首次重绘在 `step()` 之前出现 1 帧瞬间跳变。
+    func syncSkinSwap(_ skin: SkinSpec, eyeTheme: EyeColorTheme, overrideSkinIris: Bool,
+                      now: CFTimeInterval = CACurrentMediaTime()) {
+        updateSkinSwap(skin, dt: 0, eyeTheme: eyeTheme, overrideSkinIris: overrideSkinIris, now: now)
+    }
+
+    /// 推进或启动换肤过渡：皮肤 id 变化时记录旧皮肤，动画走完后自动回到 idle。
+    private func updateSkinSwap(_ skin: SkinSpec, dt: CGFloat,
+                                eyeTheme: EyeColorTheme = CatSettings.shared.eyeTheme,
+                                overrideSkinIris: Bool = CatSettings.shared.overrideSkinIris,
+                                now: CFTimeInterval = CACurrentMediaTime()) {
+        let enabled = CatSettings.shared.skinSwapAnimation
+        if !enabled {
+            skinSwap = nil
+        } else if var swap = skinSwap {
+            swap.elapsed += dt
+            if swap.elapsed >= Self.skinSwapTotalDuration {
+                skinSwap = nil
+            } else {
+                let bumpEnd = Self.skinSwapIncomingDuration + Self.skinSwapBumpDuration
+                swap.phase = swap.elapsed < Self.skinSwapIncomingDuration
+                    ? .incoming
+                    : (swap.elapsed < bumpEnd ? .bump : .outgoing)
+                skinSwap = swap
+            }
+        }
+        defer {
+            lastRenderSkin = skin
+            lastRenderEyeTheme = eyeTheme
+            lastRenderOverrideSkinIris = overrideSkinIris
+        }
+        guard let previous = lastRenderSkin else { return }
+        if previous.id == skin.id { return }
+        guard enabled,
+              previous.renderStyle.supportsSkinSwap, skin.renderStyle.supportsSkinSwap
+        else {
+            // 关闭换肤动画或切入/切出小豆泥/比格时立刻结束残留过渡，避免拖尾占用重绘。
+            skinSwap = nil
+            return
+        }
+        // 新猫滑入顶头时唤醒熟睡/眩晕状态并重置空闲计时，避免两只猫趴睡或中途再次入睡。
+        sleepiness = 0
+        isYawning = false
+        hasYawnedThisIdle = false
+        yawnAmount = 0
+        dizzyTimer = 0
+        fastMouseDuration = 0
+        mouseHuntTarget = 0
+        lieIntensity.target = 0
+        lieIntensity.value = 0
+        lieIntensity.velocity = 0
+        lastSkinSwapWakeTime = now
+        skinSwap = SkinSwapState(
+            phase: .incoming,
+            elapsed: 0,
+            fromSkin: previous,
+            fromEyeTheme: lastRenderEyeTheme,
+            fromOverrideSkinIris: lastRenderOverrideSkinIris
+        )
+    }
+
     var bodyShiftX = Spring1D(0)
     var bodyTilt = Spring1D(0)       // radians
     var bodySquash = Spring1D(1.0)
@@ -625,6 +1004,8 @@ final class CatPhysics {
     private var scruffShakeDirection = CGVector.zero
     private var scruffShakeLastReversal: CGFloat = -100
     private var scruffDizzyTimer: CGFloat = 0
+    /// Dedicated mouse-shake hunting accumulator, strictly isolated from `pluginMood` so typing plugins never trigger dizzy.
+    private var mouseHuntTarget: CGFloat = 0
     private var fastMouseDuration: CGFloat = 0
     private var dizzyTimer: CGFloat = 0
     private var fastTypeAccum: CGFloat = 0
@@ -656,6 +1037,33 @@ final class CatPhysics {
     var tabletPenPress = Spring1D(0)
     var tabletPenTilt = Spring1D(0)
     var tabletTrail: [TabletStrokePoint] = []
+
+    // Trackpad (replaces the mouse while a trackpad is in use; the keyboard stays)
+    /// u = 0…1 across the pad, v = 0…1 from its back edge to its front edge. The whole pad is
+    /// tilted clockwise so it sits angled the way the mouse did.
+    static func trackpadQuadPoint(u: CGFloat, v: CGFloat) -> CGPoint {
+        let tl = CGPoint(x: 19, y: 236), tr = CGPoint(x: 96, y: 241)
+        let bl = CGPoint(x: 13, y: 283), br = CGPoint(x: 92, y: 289)
+        let topX = tl.x + (tr.x - tl.x) * u
+        let topY = tl.y + (tr.y - tl.y) * u
+        let botX = bl.x + (br.x - bl.x) * u
+        let botY = bl.y + (br.y - bl.y) * u
+        let p = CGPoint(x: topX + (botX - topX) * v, y: topY + (botY - topY) * v)
+        let center = CGPoint(x: (tl.x + tr.x + bl.x + br.x) / 4, y: (tl.y + tr.y + bl.y + br.y) / 4)
+        let dx = p.x - center.x, dy = p.y - center.y
+        let tilt = 15 * CGFloat.pi / 180
+        return CGPoint(x: center.x + dx * cos(tilt) - dy * sin(tilt),
+                       y: center.y + dx * sin(tilt) + dy * cos(tilt))
+    }
+    /// Where a pointer position lands on the glass. Both inputs are 0…1 across the screen, y measured from
+    /// the top. The pad is the cat's, seen from across the desk like the keyboard: screen right is the pad's
+    /// left and the top of the screen is its near edge.
+    static func trackpadTouch(screenX: CGFloat, fromTop: CGFloat) -> CGPoint {
+        trackpadQuadPoint(u: 0.88 - screenX * 0.76, v: 0.86 - fromTop * 0.72)
+    }
+    private(set) var isTrackpadActive = false
+    /// Where the pointer is on the glass: the touch point the paw follows.
+    var trackpadNib = Spring2D(CGPoint(x: 55, y: 262))
     private(set) var scruffStartedHoldingPen = false
     private(set) var scruffPenStartNib = CGPoint(x: 60, y: 261)
     private(set) var scruffPenStartAngle: CGFloat = -2.45
@@ -750,18 +1158,49 @@ final class CatPhysics {
     var kbSparkTimer: CGFloat = 0
     var kbSparkKey: PhysicalKey? = nil
 
+    // Controlled visual state overrides driven by installed `.kuroplugin` v1 plugins (all default to inactive/neutral).
+    var pluginOpacityTarget: CGFloat = 1.0
+    var pluginOpacityTransitionMs: CGFloat = 220.0
+    var pluginOpacity: CGFloat = 1.0
+    var pluginPrivacyCover = false
+    /// 0 = none, 1 = paws (both paws cover eyes), 2 = peek (left paw covers left eye, right peeks), 3 = closedEyes
+    var pluginPrivacyStyle: Int = 0
+    var pluginFrontPawCoverProgress: CGFloat = 0.0
+    var pluginEarFold: CGFloat = 0.0
+    /// 0 = normal, 1 = focused, 2 = happy, 3 = excited
+    var pluginMood: Int = 0
+
+    func triggerPluginBounce() {
+        headOffsetY.velocity -= 130
+        bodySquash.velocity += 2.0
+    }
+
+    var passwordFieldFocused = false {
+        didSet {
+            if passwordFieldFocused && !oldValue {
+                floatingKeycaps.removeAll()
+                keyGlow.removeAll()
+                kbSparkTimer = 0
+            }
+        }
+    }
+
     // Computed eye closure (0 = wide open, 0.55 = half squint, 1 = fully closed)
     var effectiveEyeClosure: CGFloat {
         let petClose = max(petHeadIntensity * 1.0, petBodyIntensity * 0.62)
         let sleepClose = max(sleepiness * 0.92, yawnAmount * 0.96)
-        return min(1.0, max(blinkProgress, max(petClose, sleepClose)))
+        let privacyClose = (passwordFieldFocused && !(pluginPrivacyCover && pluginPrivacyStyle == 2))
+            || (pluginPrivacyCover && pluginPrivacyStyle == 3)
+        return privacyClose ? 1 : min(1.0, max(blinkProgress, max(petClose, sleepClose)))
     }
 
     var breathingOffset: CGFloat { sin(time * 2.1) * 1.6 }
 
     /// True when eyes should draw the signature glowing lime horizontal closed-eye lines
     var isHappyClosedEyes: Bool {
-        petHeadIntensity > 0.45
+        let pwClose = passwordFieldFocused && !(pluginPrivacyCover && pluginPrivacyStyle == 2)
+        let happyMood = pluginMood == 2 && sleepiness < 0.45 && angerIntensity.value < 0.15 && dizzyIntensity.value < 0.15
+        return pwClose || (pluginPrivacyCover && pluginPrivacyStyle == 3) || petHeadIntensity > 0.45 || happyMood
     }
 
     var isBlissfulSquint: Bool {
@@ -871,7 +1310,17 @@ final class CatPhysics {
         sleepiness = 0
         if isDown {
             let now = CACurrentMediaTime()
-            if CatSettings.shared.activeSkin.renderStyle == .douni || CatSettings.shared.activeSkin.renderStyle == .beagle {
+            let s = CatSettings.shared
+            let effUx = KuroUxBehavior.resolveEffectiveBehavior(
+                userMouseHold: KuroUxBehavior.clampMouseHoldMode(s.mouseHoldMode),
+                userLockGazeCenter: s.lockGazeCenter,
+                gameModeActive: s.gameMode,
+                autoMutePurrOnMediaOrGame: s.autoMutePurrOnMediaOrGame,
+                isMediaPlaying: false,
+                isFullscreenApp: false
+            )
+            if (s.activeSkin.renderStyle == .douni || s.activeSkin.renderStyle == .beagle)
+                && effUx.mouseHoldMode != .never {
                 douniSlapTimer = 0
                 douniLeftRaise.target = 0
                 douniRightRaise.target = 0
@@ -931,6 +1380,7 @@ final class CatPhysics {
             sleepiness = 0
             dizzyTimer = 0
             fastMouseDuration = 0
+            mouseHuntTarget = 0
         } else {
             scruffDragDx = 0
             scruffDragDy = 0
@@ -1046,10 +1496,11 @@ final class CatPhysics {
         lastBadgeTime = now
 
         // Spread fast bursts gracefully so they stay readable like "F O J F E A"
+        let badgeScale = max(1.0, KuroUxBehavior.keyBadgeScaleFactor(CatSettings.shared.keyBadgeScalePct))
         let spreadOffsets: [CGFloat] = [-10, 14, -22, 26, 2, 36]
-        let dx = spreadOffsets[badgeCascadeIndex] + CGFloat.random(in: -3...3)
-        let startX = max(55, min(315, pt.x + dx * 0.45))
-        let startY = pt.y - 26 - CGFloat(badgeCascadeIndex % 2) * 8
+        let dx = spreadOffsets[badgeCascadeIndex] * badgeScale + CGFloat.random(in: -3...3)
+        let startX = max(36, min(324, pt.x + dx * 0.45))
+        let startY = pt.y - 26 - CGFloat(badgeCascadeIndex % 2) * (8 * badgeScale)
 
         let badge = FloatingKeycap(
             id: nextBadgeID,
@@ -1087,8 +1538,9 @@ final class CatPhysics {
         let engine = InputEngine.shared
         let kpm = CGFloat(engine.currentKPM)
         let activeSkin = CatSettings.shared.activeSkin
-        let activeKeys = scripted?.activeKeys ?? engine.activeKeys
-        let orderedKeys = scripted?.orderedKeys ?? engine.pressedOrder
+        updateSkinSwap(activeSkin, dt: dt, now: now)
+        let activeKeys = passwordFieldFocused ? [] : (scripted?.activeKeys ?? engine.activeKeys)
+        let orderedKeys = passwordFieldFocused ? [] : (scripted?.orderedKeys ?? engine.pressedOrder)
         let curMouseVel = scripted?.mouseVelocity ?? engine.mouseVelocity
         let curMouseLoc = scripted?.mouseScreenPos ?? engine.lastMouseLocation
         let curLeftMouse = scripted?.leftMouseDown ?? engine.leftMouseDown
@@ -1135,15 +1587,19 @@ final class CatPhysics {
             gamepadOwnsPaws = true
             lastCombinedInputActivity = max(lastCombinedInputActivity,lastGamepadActivity)
         }
-        let lastAnyActivity = max(max(curLastKeyTime, curLastMouseMove), max(lastPetTime,lastGamepadActivity))
+        let lastAnyActivity = max(max(max(curLastKeyTime, curLastMouseMove), max(lastPetTime, lastGamepadActivity)), lastSkinSwapWakeTime)
         let alwaysHunt = CatSettings.shared.alwaysHunt
-        let idleSeconds = !alwaysHunt && lastAnyActivity > 0 ? (now - lastAnyActivity) : 0
-        if activeKeys.isEmpty && idleSeconds > 42 && !isYawning && !hasYawnedThisIdle {
+        let sleepMode = KuroUxBehavior.clampSleepDelayMode(CatSettings.shared.sleepDelayMode)
+        let autoSleepOn = KuroUxBehavior.sleepDelayEnabled(sleepMode)
+        let yawnSec = KuroUxBehavior.yawnStartSeconds(sleepMode)
+        let sleepSec = KuroUxBehavior.sleepStartSeconds(sleepMode)
+        let idleSeconds = (!alwaysHunt && autoSleepOn && !isSkinSwapping && lastAnyActivity > 0) ? (now - lastAnyActivity) : 0
+        if autoSleepOn && activeKeys.isEmpty && idleSeconds > yawnSec && !isYawning && !hasYawnedThisIdle {
             isYawning = true
             hasYawnedThisIdle = true
             yawnTimer = 0
         }
-        if !activeKeys.isEmpty || idleSeconds < 5 {
+        if !autoSleepOn || !activeKeys.isEmpty || idleSeconds < 5 {
             isYawning = false
             hasYawnedThisIdle = false
             yawnAmount = max(0, yawnAmount - dt * 6.0)
@@ -1164,8 +1620,8 @@ final class CatPhysics {
         } else {
             yawnAmount = max(0, yawnAmount - dt * 4.0)
         }
-        if activeKeys.isEmpty && idleSeconds > 45 {
-            let targetSleep = min(1.0, CGFloat((idleSeconds - 45) / 35.0))
+        if autoSleepOn && activeKeys.isEmpty && idleSeconds > sleepSec {
+            let targetSleep = min(1.0, CGFloat((idleSeconds - sleepSec) / 35.0))
             sleepiness += (targetSleep - sleepiness) * dt * 1.5
             if sleepiness > 0.8 {
                 sleepZCooldown -= dt
@@ -1184,29 +1640,29 @@ final class CatPhysics {
 
         // 2b. Fast Mouse Movement -> Hunting / Stalking Mode (dilated round boba pupils + low crouch!)
         // Sustained > 10s of rapid mouse shaking -> Dizzy spiral eyes & slump beside keyboard!
+        // Keep `mouseHuntTarget` strictly separated from `pluginMood` so typing-combo-fx (`excited`)
+        // or other plugins can show alert pupils without ever advancing `fastMouseDuration` / dizzy.
         let mouseSpeed = hypot(curMouseVel.dx, curMouseVel.dy)
         if alwaysHunt {
-            huntIntensity.target = 1
+            mouseHuntTarget = 0
             fastMouseDuration = 0
             dizzyTimer = 0
         } else if !isScruffDragging && dizzyTimer <= 0 && mouseSpeed > 1500 && petHeadIntensity < 0.25 && petBodyIntensity < 0.25 {
             // Only rapid mouse shaking/flicking triggers hunting dilation (ignore casual movement)
             let boost = min(1.0, (mouseSpeed - 1500) / 1800.0)
-            huntIntensity.target = min(1.0, huntIntensity.target + (0.40 + boost * 1.25) * dt)
+            mouseHuntTarget = min(1.0, mouseHuntTarget + (0.40 + boost * 1.25) * dt)
             sleepiness = 0
         } else {
             // Calm down quickly once cursor stops darting
-            huntIntensity.target = max(0.0, huntIntensity.target - dt * 1.15)
+            mouseHuntTarget = max(0.0, mouseHuntTarget - dt * 1.15)
         }
-        huntIntensity.step(dt: dt, stiffness: 85, damping: 16)
-        let hunt = max(0, min(1, huntIntensity.value))
 
-        if !alwaysHunt && !isScruffDragging && dizzyTimer <= 0 && hunt > 0.42 {
+        if !alwaysHunt && !isScruffDragging && dizzyTimer <= 0 && mouseHuntTarget > 0.42 {
             fastMouseDuration += dt
             if fastMouseDuration >= 10.0 {
                 dizzyTimer = 6.0
                 fastMouseDuration = 0
-                huntIntensity.target = 0
+                mouseHuntTarget = 0
                 sleepiness = 0
             }
         } else if dizzyTimer <= 0 {
@@ -1226,6 +1682,17 @@ final class CatPhysics {
         }
         dizzyIntensity.step(dt: dt, stiffness: 75, damping: 14)
         let dizzy = max(0, min(1, dizzyIntensity.value))
+
+        let moodHunt: CGFloat
+        if !alwaysHunt && !isScruffDragging && dizzyTimer <= 0 && dizzy < 0.15
+            && sleepiness < 0.45 && angerIntensity.value < 0.15 {
+            moodHunt = (pluginMood == 3) ? 0.68 : (pluginMood == 1 ? 0.28 : 0.0)
+        } else {
+            moodHunt = 0.0
+        }
+        huntIntensity.target = alwaysHunt ? 1.0 : (dizzyTimer > 0 ? 0.0 : max(mouseHuntTarget, moodHunt))
+        huntIntensity.step(dt: dt, stiffness: 85, damping: 16)
+        let hunt = max(0, min(1, huntIntensity.value))
 
         // Scruff shake dizzy (spiral eyes only; does not collapse onto keyboard)
         if isScruffDragging && dt > 0 {
@@ -1327,9 +1794,24 @@ final class CatPhysics {
 
         // 3. Determine limb targets (Left Paw, Right Paw, 3rd-Key Hind Foot!)
         let tapHoldWindow: CFTimeInterval = 0.14
+        let effUx = KuroUxBehavior.resolveEffectiveBehavior(
+            userMouseHold: KuroUxBehavior.clampMouseHoldMode(CatSettings.shared.mouseHoldMode),
+            userLockGazeCenter: CatSettings.shared.lockGazeCenter,
+            gameModeActive: CatSettings.shared.gameMode,
+            autoMutePurrOnMediaOrGame: CatSettings.shared.autoMutePurrOnMediaOrGame,
+            isMediaPlaying: false,
+            isFullscreenApp: false
+        )
         let mouseButtonHeld = curLeftMouse || curRightMouse || curOtherMouse
-        let mouseRecent = (now - curLastMouseMove < 2.2) || mouseButtonHeld
-        let mouseActivelyUsed = (now - curLastMouseMove < 0.75) || mouseButtonHeld
+        let rawMouseRecent = (now - curLastMouseMove < 2.2) || mouseButtonHeld
+        let rawMouseActivelyUsed = (now - curLastMouseMove < 0.75) || mouseButtonHeld
+        let mouseHold = KuroUxBehavior.resolveMouseHoldActivity(
+            mode: effUx.mouseHoldMode,
+            rawMouseRecent: rawMouseRecent,
+            rawMouseActivelyUsed: rawMouseActivelyUsed
+        )
+        let mouseRecent = mouseHold.recent
+        let mouseActivelyUsed = mouseHold.activelyUsed
 
         // Partition active keys
         var leftCandidates: [PhysicalKey] = []
@@ -1433,6 +1915,19 @@ final class CatPhysics {
         let isDouniTyping = activeSkin.typingStyle == .douni
         let isDouniSkin = activeSkin.renderStyle == .douni
         let usesDouniDesk = isDouniSkin || activeSkin.renderStyle == .beagle
+
+        // Trackpad mode: the pointer device becomes a trackpad while the keyboard stays (a tablet wins over it)
+        let pMode = CatSettings.shared.trackpadMode
+        isTrackpadActive = !isTabletActive && !usesDouniDesk && ((pMode == 1) || (pMode == 0 && engine.isTrackpadConnected))
+        if isTrackpadActive {
+            // The touch point mirrors where the pointer is on screen, so the paw tracks the user's finger
+            let screenFrame = engine.screenFrame(containing: curMouseLoc)
+            let nx = max(0, min(1, (curMouseLoc.x - screenFrame.minX) / max(1, screenFrame.width)))
+            let mappedNx = flipped ? (1.0 - nx) : nx
+            let ny = max(0, min(1, 1.0 - (curMouseLoc.y - screenFrame.minY) / max(1, screenFrame.height)))
+            trackpadNib.target = CatPhysics.trackpadTouch(screenX: mappedNx, fromTop: ny)
+            trackpadNib.step(dt: dt, stiffness: 220, damping: 24)
+        }
         if isDouniTyping {
             douniSlapTimer = max(0, douniSlapTimer - dt)
             let leftHeldNow = activeKeys.contains { KeyboardLayout.prefersLeftPaw(for: $0) }
@@ -1473,8 +1968,10 @@ final class CatPhysics {
             douniLoafBlend.target = wantsLoaf ? 1.0 : 0.0
             douniLoafBlend.step(dt: dt, stiffness: 52, damping: 13.5)
             let typingNow = (douniSlapTimer > 0.04 || !activeKeys.isEmpty)
-            let tabletUsed = isTabletActive && (engine.isPenInProximity || curLeftMouse || mouseActivelyUsed)
-            let wantsMouse = !isScruffDragging && !wantsLoaf && !typingNow && (mouseActivelyUsed || tabletUsed)
+            let tabletUsed = isTabletActive && (engine.isPenInProximity || curLeftMouse || rawMouseActivelyUsed)
+            let wantsMouse = !isScruffDragging && !wantsLoaf && !typingNow
+                && (effUx.mouseHoldMode != .never)
+                && (mouseActivelyUsed || tabletUsed)
             douniMouseBlend.target = wantsMouse ? 1.0 : 0.0
             douniMouseBlend.step(dt: dt, stiffness: wantsMouse ? 280 : 460, damping: wantsMouse ? 22 : 28)
             // Keep tablet ink trail alive for Xiao Douni when drawing on the hand-drawn comic tablet!
@@ -1518,7 +2015,7 @@ final class CatPhysics {
             leftPaw.target = KeyboardLayout.canvasPoint(for: lk)
             leftPawTyping = true
             leftPawOnMouse = false
-        } else if (mouseRecent || (isTabletActive && engine.isPenInProximity)) && sleepiness < 0.3 {
+        } else if (mouseRecent || (effUx.mouseHoldMode != .never && isTabletActive && engine.isPenInProximity)) && sleepiness < 0.3 {
             if isTabletActive {
                 let nib = tabletNib.point
                 leftPaw.target = usesDouniDesk ? CGPoint(x: nib.x + 6, y: nib.y - 7) : stylusPawGrip
@@ -1529,6 +2026,8 @@ final class CatPhysics {
                         if tabletTrail.count > 28 { tabletTrail.removeFirst() }
                     }
                 }
+            } else if isTrackpadActive {
+                leftPaw.target = CGPoint(x: trackpadNib.point.x + 2, y: trackpadNib.point.y - 3)
             } else {
                 leftPaw.target = CGPoint(x: liveMouseCenter.x + 2, y: liveMouseCenter.y - 3)
             }
@@ -1643,9 +2142,27 @@ final class CatPhysics {
             ? lie * lie * (3.0 - 2.0 * lie) : 0
         headOffsetY.target = ((leftPawTyping || rightPawTyping) ? 3.5 : (sleepiness * 5.0 * (1.0 - classicSleepBlend) + hunt * 10.5))
             - scruff * 10.0
-        earFold.target = max(petHeadIntensity * 0.7, petBodyIntensity * 0.45) + sleepiness * 0.25 * (1.0 - classicSleepBlend) - hunt * 0.18
+        earFold.target = max(max(petHeadIntensity * 0.7, petBodyIntensity * 0.45), pluginEarFold) + sleepiness * 0.25 * (1.0 - classicSleepBlend) - hunt * 0.18
             + scruff * 0.35 + anger * 0.45 + dizzy * 0.35
         earTwitch.target = 0
+
+        // Smooth plugin controlled visual states (zero-cost when inactive)
+        let wantCoverPaws = pluginPrivacyCover && (pluginPrivacyStyle == 1 || pluginPrivacyStyle == 2)
+        let coverTarget: CGFloat = wantCoverPaws ? 1.0 : 0.0
+        if pluginFrontPawCoverProgress != coverTarget {
+            pluginFrontPawCoverProgress += (coverTarget - pluginFrontPawCoverProgress) * min(1.0, dt * 8.5)
+            if abs(pluginFrontPawCoverProgress - coverTarget) < 0.004 {
+                pluginFrontPawCoverProgress = coverTarget
+            }
+        }
+        let opTarget = max(0.12, min(1.0, pluginOpacityTarget))
+        if pluginOpacity != opTarget {
+            let opTau = max(0.03, pluginOpacityTransitionMs / 1000.0)
+            pluginOpacity += (opTarget - pluginOpacity) * min(1.0, dt / (opTau * 0.45))
+            if abs(pluginOpacity - opTarget) < 0.004 {
+                pluginOpacity = opTarget
+            }
+        }
 
         bodyShiftX.step(dt: dt, stiffness: 140, damping: 18)
         bodyTilt.step(dt: dt, stiffness: 140, damping: 18)
@@ -1687,7 +2204,10 @@ final class CatPhysics {
 
         var lookTargetX: CGFloat
         var lookTargetY: CGFloat
-        if typingRecently && !mouseMovedRecently, let keyPt = lastTypedPoint {
+        if effUx.lockGazeCenter {
+            lookTargetX = 0
+            lookTargetY = 0
+        } else if typingRecently && !mouseMovedRecently, let keyPt = lastTypedPoint {
             let kdx = max(-0.85, min(0.85, (keyPt.x - eyeOriginCanvas.x) / 95.0))
             let kdy = max(-0.3, min(0.92, (keyPt.y - eyeOriginCanvas.y) / 125.0))
             lookTargetX = kdx
@@ -1720,7 +2240,12 @@ final class CatPhysics {
         let musicNod = abs(sin(musicPhase)) * 0.14 * musicRhythm
         let musicSway = sin(musicPhase * 0.5) * 0.068 * musicRhythm
 
-        if usesGamepadPaws {
+        if effUx.lockGazeCenter {
+            lookTargetX = 0
+            lookTargetY = 0
+            headYaw.target = 0
+            headPitch.target = (sleepiness > 0.45) ? (0.45 * sleepiness * (1.0 - classicSleepBlend)) : musicNod
+        } else if usesGamepadPaws {
             lookTargetX = gamepad.x * 0.34
             lookTargetY = 0.23 + gamepad.y * 0.21
             headYaw.target = lookTargetX
@@ -1851,6 +2376,11 @@ enum SkinBuild: String { case standard, sleek }
 enum SkinHeadSurface: String { case dome, plane }
 enum SkinAnchorPoint: String { case headTop, face, neck, tailTip }
 enum SkinRenderStyle: String { case standard, douni, dazed, beagle }
+
+extension SkinRenderStyle {
+    /// 只有走通用绘制流程的皮肤才能同帧画两只猫（小豆泥 / 比格犬有各自独立场景）。
+    var supportsSkinSwap: Bool { self != .douni && self != .beagle }
+}
 enum SkinTypingStyle: String { case standard, douni }
 
 /// One pen-tool anchor; in/out are absolute handle positions in the same part space.
@@ -1907,6 +2437,166 @@ struct SkinPartTexture {
     /// Premultiplied RGBA8888 pixel buffer (`width * height * 4` bytes) for CPU 3D dome & curved-strip warping.
     var premulRGBA: [UInt8]
     var cacheTag: UInt64
+
+    static func neutralJawY(_ absX: CGFloat) -> CGFloat {
+        if absX >= 44.0 { return -92.0 }
+        if absX <= 0.0 { return -66.0 }
+        var prevX: CGFloat = 44.0, prevY: CGFloat = -92.0
+        for i in 1...16 {
+            let t = CGFloat(i) / 16.0
+            let u = 1.0 - t
+            let x = u * u * u * 44.0 + 3.0 * u * u * t * 44.0 + 3.0 * u * t * t * 24.0
+            let y = u * u * u * (-92.0) + 3.0 * u * u * t * (-78.0) + 3.0 * u * t * t * (-66.0) + t * t * t * (-66.0)
+            if absX >= x {
+                let span = prevX - x
+                let frac = span > 1e-4 ? ((prevX - absX) / span) : 0.0
+                return prevY + (y - prevY) * frac
+            }
+            prevX = x
+            prevY = y
+        }
+        return -66.0
+    }
+
+    @discardableResult
+    static func bleedBodyNeckPixels(_ pixels: inout [UInt8], width w: Int, height h: Int,
+                                    x0: CGFloat, y0: CGFloat, x1: CGFloat, y1: CGFloat,
+                                    bgraOrder: Bool = false, bodyWidthScale: CGFloat = 1.0) -> Bool {
+        guard w > 0, h > 0, pixels.count >= w * h * 4, x1 > x0, y1 > y0, bodyWidthScale > 0.01 else { return false }
+        let spanX = x1 - x0
+        let spanY = y1 - y0
+        let pxPerBodyY = CGFloat(h) / spanY
+        let sampleOffset = max(1, Int((1.0 * pxPerBodyY).rounded()))
+        let coatDepthPx = max(2, Int((6.0 * pxPerBodyY).rounded()))
+        let rIdx = bgraOrder ? 2 : 0
+        let gIdx = 1
+        let bIdx = bgraOrder ? 0 : 2
+        let stride = w * 4
+        var modified = false
+
+        for px in 0..<w {
+            let bodyX = (x0 + (CGFloat(px) + 0.5) / CGFloat(w) * spanX) / bodyWidthScale
+            let absX = abs(bodyX)
+            if absX > 54.0 { continue }
+
+            var pyTop = -1
+            for py in 0..<h {
+                if pixels[py * stride + px * 4 + 3] >= 200 {
+                    pyTop = py
+                    break
+                }
+            }
+            if pyTop <= 0 { continue }
+
+            let bodyYTop = y0 + (CGFloat(pyTop) + 0.5) / CGFloat(h) * spanY
+            let jawY = neutralJawY(absX)
+            if bodyYTop < jawY - 10.0 || bodyYTop > jawY + 12.0 { continue }
+
+            let pySample = min(h - 1, pyTop + sampleOffset)
+            let pyCheck = pyTop + coatDepthPx
+            if pyCheck >= h { continue }
+            let sOff = pySample * stride + px * 4
+            let cOff = pyCheck * stride + px * 4
+            let sa = pixels[sOff + 3]
+            if sa < 200 || pixels[cOff + 3] < 180 { continue }
+
+            let norm = 255.0 / CGFloat(sa)
+            let sr = min(255.0, max(0.0, CGFloat(pixels[sOff + rIdx]) * norm))
+            let sg = min(255.0, max(0.0, CGFloat(pixels[sOff + gIdx]) * norm))
+            let sb = min(255.0, max(0.0, CGFloat(pixels[sOff + bIdx]) * norm))
+
+            let bleedTopY = bodyYTop - 48.0
+            let pyStart = max(0, Int(floor((bleedTopY - y0) / spanY * CGFloat(h))))
+            for py in pyStart..<pyTop {
+                let dOff = py * stride + px * 4
+                let da = pixels[dOff + 3]
+                if da == 255 { continue }
+                let invA = CGFloat(255 - Int(da)) / 255.0
+                pixels[dOff + rIdx] = UInt8(min(255, max(0, Int((CGFloat(pixels[dOff + rIdx]) + sr * invA).rounded()))))
+                pixels[dOff + gIdx] = UInt8(min(255, max(0, Int((CGFloat(pixels[dOff + gIdx]) + sg * invA).rounded()))))
+                pixels[dOff + bIdx] = UInt8(min(255, max(0, Int((CGFloat(pixels[dOff + bIdx]) + sb * invA).rounded()))))
+                pixels[dOff + 3] = 255
+                modified = true
+            }
+        }
+        return modified
+    }
+
+    @discardableResult
+    static func bleedHeadRimPixels(_ pixels: inout [UInt8], width w: Int, height h: Int, bgraOrder: Bool = false) -> Bool {
+        guard w > 0, h > 0, pixels.count >= w * h * 4 else { return false }
+        let x0: CGFloat = -76.0, y0: CGFloat = -66.0, spanX: CGFloat = 152.0, spanY: CGFloat = 132.0
+        let rIdx = bgraOrder ? 2 : 0
+        let gIdx = 1
+        let bIdx = bgraOrder ? 0 : 2
+        let stride = w * 4
+
+        var opaquePerimeter = 0
+        let probeCount = 16
+        for i in 0..<probeCount {
+            let ang = CGFloat(i) * (2.0 * .pi / CGFloat(probeCount))
+            let ca = cos(ang), sa = sin(ang)
+            let hx = ca * 42.5 * 0.72
+            let hy = 4.0 + sa * (sa < 0 ? 34.0 : 30.0) * 0.72
+            let ipx = min(w - 1, max(0, Int(floor((hx - x0) / spanX * CGFloat(w)))))
+            let ipy = min(h - 1, max(0, Int(floor((hy - y0) / spanY * CGFloat(h)))))
+            if pixels[ipy * stride + ipx * 4 + 3] >= 200 { opaquePerimeter += 1 }
+        }
+        if opaquePerimeter < 10 { return false }
+
+        let orig = pixels
+        var modified = false
+        for py in 0..<h {
+            let hy = y0 + (CGFloat(py) + 0.5) / CGFloat(h) * spanY
+            let dy = hy - 4.0
+            let ry: CGFloat = dy < 0.0 ? 34.0 : 30.0
+            for px in 0..<w {
+                let dOff = py * stride + px * 4
+                let da = orig[dOff + 3]
+                if da == 255 { continue }
+                let hx = x0 + (CGFloat(px) + 0.5) / CGFloat(w) * spanX
+                let dx = hx
+                let rNorm = hypot(dx / 42.5, dy / ry)
+                if rNorm < 0.80 || rNorm > 1.55 { continue }
+
+                let len = hypot(dx, dy)
+                if len < 1e-4 { continue }
+                let ux = -dx / len, uy = -dy / len
+                var d: CGFloat = 0.75
+                while d <= 22.0 {
+                    let sx = hx + ux * d, sy = hy + uy * d
+                    let ipx = Int(floor((sx - x0) / spanX * CGFloat(w)))
+                    let ipy = Int(floor((sy - y0) / spanY * CGFloat(h)))
+                    if ipx >= 0 && ipx < w && ipy >= 0 && ipy < h {
+                        let hOff = ipy * stride + ipx * 4
+                        if orig[hOff + 3] >= 200 {
+                            var sOff = hOff
+                            let ix = hx + ux * (d + 1.0), iy = hy + uy * (d + 1.0)
+                            let spx = Int(floor((ix - x0) / spanX * CGFloat(w)))
+                            let spy = Int(floor((iy - y0) / spanY * CGFloat(h)))
+                            if spx >= 0 && spx < w && spy >= 0 && spy < h {
+                                let iOff = spy * stride + spx * 4
+                                if orig[iOff + 3] >= 200 { sOff = iOff }
+                            }
+                            let norm = 255.0 / CGFloat(orig[sOff + 3])
+                            let sr = min(255.0, max(0.0, CGFloat(orig[sOff + rIdx]) * norm))
+                            let sg = min(255.0, max(0.0, CGFloat(orig[sOff + gIdx]) * norm))
+                            let sb = min(255.0, max(0.0, CGFloat(orig[sOff + bIdx]) * norm))
+                            let invA = CGFloat(255 - Int(da)) / 255.0
+                            pixels[dOff + rIdx] = UInt8(min(255, max(0, Int((CGFloat(orig[dOff + rIdx]) + sr * invA).rounded()))))
+                            pixels[dOff + gIdx] = UInt8(min(255, max(0, Int((CGFloat(orig[dOff + gIdx]) + sg * invA).rounded()))))
+                            pixels[dOff + bIdx] = UInt8(min(255, max(0, Int((CGFloat(orig[dOff + bIdx]) + sb * invA).rounded()))))
+                            pixels[dOff + 3] = 255
+                            modified = true
+                            break
+                        }
+                    }
+                    d += 0.75
+                }
+            }
+        }
+        return modified
+    }
 }
 
 struct SkinPartTextureOptions: Hashable {
@@ -2375,7 +3065,7 @@ struct SkinSpec {
                 guard let size = pngSize(png), size.0 >= 1, size.1 >= 1, size.0 <= 512, size.1 <= 512,
                       let provider = CGDataProvider(data: png as CFData),
                       let rawImage = CGImage(pngDataProviderSource: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent),
-                      let decoded = predecodePartTexture(rawImage, pngBytes: png) else {
+                      let decoded = predecodePartTexture(rawImage, pngBytes: png, key: k) else {
                     throw fail(L("\(f) 不是有效的 PNG（或尺寸超过 512×512）", "\(f) is not a valid PNG (or is larger than 512×512)", "\(f) — некорректный PNG (или больше 512×512)"))
                 }
                 spec.partTextures[k] = decoded
@@ -2416,7 +3106,7 @@ struct SkinSpec {
         return ctx.makeImage() ?? image
     }
 
-    private static func predecodePartTexture(_ image: CGImage, pngBytes: Data) -> SkinPartTexture? {
+    private static func predecodePartTexture(_ image: CGImage, pngBytes: Data, key: String) -> SkinPartTexture? {
         let w = image.width, h = image.height
         guard w > 0, h > 0 else { return nil }
         let bpr = w * 4
@@ -2432,7 +3122,23 @@ struct SkinSpec {
             return true
         }
         guard ok else { return nil }
-        let decodedImg = predecodeCGImage(image)
+        var bled = false
+        if key == "body" {
+            bled = SkinPartTexture.bleedBodyNeckPixels(&rgba, width: w, height: h, x0: -72.0, y0: -132.0, x1: 72.0, y1: 24.0)
+        } else if key == "head" {
+            bled = SkinPartTexture.bleedHeadRimPixels(&rgba, width: w, height: h)
+        }
+        let decodedImg: CGImage
+        if bled, let provider = CGDataProvider(data: Data(rgba) as CFData),
+           let cs = CGColorSpace(name: CGColorSpace.sRGB) ?? Optional(CGColorSpaceCreateDeviceRGB()),
+           let rebuilt = CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32,
+                                 bytesPerRow: bpr, space: cs,
+                                 bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedLast.rawValue | CGBitmapInfo.byteOrder32Big.rawValue),
+                                 provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent) {
+            decodedImg = rebuilt
+        } else {
+            decodedImg = predecodeCGImage(image)
+        }
         var tag: UInt64 = 1469598103934665603
         for b in pngBytes { tag ^= UInt64(b); tag = tag &* 1099511628211 }
         return SkinPartTexture(image: decodedImg, width: w, height: h, premulRGBA: rgba, cacheTag: tag)

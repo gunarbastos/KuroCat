@@ -11,14 +11,17 @@
 #include "../../shared/UiLanguage.hpp"
 #include "InputEngine.hpp"
 #include "../../shared/Gamepad.hpp"
+#include "../../shared/ImplementationComparison.hpp"
+#include "../../shared/OutlineColor.hpp"
+#include "../../shared/UxBehavior.hpp"
+#include "../../shared/SkinSwap.hpp"
+#include "../../shared/HuntDizzy.hpp"
 
 enum class CatCoatTheme : int {
     ClassicBlack = 0,
     Siamese = 1,
     Shorthair = 2,
-    OrangeWhite = 3,
-    Dazed = 4,
-    Tabby = 5
+    OrangeWhite = 3
 };
 
 enum class KeyboardTheme : int {
@@ -33,8 +36,7 @@ enum class EyeColorTheme : int {
     WarmAmber = 2,
     IceCyan = 3,
     SoftAmber = 4,
-    ReferenceHazel = 5,
-    OliveGold = 6
+    ReferenceHazel = 5
 };
 
 // UI language (CatSettings::language): 0 = 简体中文, 1 = English, 2 = Русский. See shared/UiLanguage.hpp.
@@ -52,6 +54,8 @@ inline std::wstring pickLang(int lang, const std::wstring& zh, const std::wstrin
 }
 
 struct CatSettings {
+    ImplementationComparison comparison;
+    int activePurrMode() const { return comparison.upstreamPurr ? purrMode : int(purrSound); }
     kuropad::Preferences gamepad;
     bool showKeyBadges = true;
     bool showMouseBadges = true;
@@ -60,17 +64,30 @@ struct CatSettings {
     bool tailEasterEgg = true;
     bool combineControllerKeyboard = false;
     bool keyboardMarquee = true;
+    int marqueeMode = 3; // 0 = sweep, 1 = loop, 2 = ripple, 3 = all (auto-rotate)
+    int keySoundProfile = 0; // keysound::Profile: 0 = off, 1 = linear, 2 = tactile, 3 = clicky, 4 = mahjong
+    int keySoundVolume = 60; // 0..100
+    int purrMode = 1;        // keysound::PurrMode: 0 = off, 1 = pet/sleep, 2 = always
+    int purrVolume = 55;     // 0..100
+    bool skinSwapAnimation = true;
     bool levelKeyboard = true;
     int obsCaptureMode = 0; // 0 = off, 1 = OBS transparent window capture, 2 = OBS green screen (#00FF00)
     bool obsHideDesktop = false;
     bool autoHideFullscreen = false;
     bool autoHeadphonesOnMusic = true;
+    bool autoMutePurrOnMediaOrGame = true;
+    bool gameMode = false;
+    int mouseHoldMode = 0;       // 0 = auto, 1 = always hold (#93), 2 = never hold (#129)
+    int sleepDelayMode = 0;      // 0 = default (45s), 1 = 3 min, 2 = 5 min, 3 = never (#129)
+    bool lockGazeCenter = false; // #98
+    int keyBadgeScalePct = 100;  // 75..200 (#191 / #122)
     bool suppressAutoUpdatePrompt = false;
     std::string lastSeenChangelogVersion;
     int tabletMode = 0; // 0 = auto-detect tablet/stylus, 1 = always tablet, 2 = always mouse
     bool flipHorizontal = false;
     float rotationDeg = 0.0f; // -180..180 degrees
     bool whiteOutline = true;
+    std::string outlineColor = kuro_outline::kDefaultHex;
     bool enableAnger = true;
     bool enableDragAnimation = true;
     int language = UI_LANG_ZH; // persisted as "Language"; "LanguageEnglish" kept for older builds
@@ -106,6 +123,15 @@ struct CatSettings {
             if (RegQueryValueExW(hKey, name, nullptr, nullptr, (LPBYTE)&val, &sz) == ERROR_SUCCESS) return val;
             return defVal;
         };
+        auto queryDword = [&](const wchar_t* name, DWORD defVal, bool& present) -> DWORD {
+            DWORD val = defVal, sz = sizeof(val);
+            if (RegQueryValueExW(hKey, name, nullptr, nullptr, (LPBYTE)&val, &sz) == ERROR_SUCCESS) {
+                present = true;
+                return val;
+            }
+            present = false;
+            return defVal;
+        };
         gamepad.mode = std::clamp(static_cast<int>(readDword(L"GamepadMode",0)),0,4);
         gamepad.fallback = std::clamp(static_cast<int>(readDword(L"GamepadDefault",0)),0,3);
         DWORD layoutBytes = 0;
@@ -123,14 +149,37 @@ struct CatSettings {
         showKeyLegends   = readDword(L"ShowKeyLegends", 1) != 0;
         footEasterEgg    = readDword(L"FootEasterEgg", 1) != 0;
         tailEasterEgg    = readDword(L"TailEasterEgg", 1) != 0;
+        comparison.upstreamPurr = readDword(L"UpstreamPurr", 0) == 1;
+        comparison.upstreamGamepad = readDword(L"UpstreamGamepad", 0) == 1;
         combineControllerKeyboard = readDword(L"CombineControllerKeyboard", 0) != 0;
         keyboardMarquee  = readDword(L"KeyboardMarquee", 1) != 0;
+        marqueeMode      = std::clamp(static_cast<int>(readDword(L"MarqueeMode", 3)), 0, 3);
+        keySoundProfile  = std::clamp(static_cast<int>(readDword(L"KeySoundProfile", 0)), 0, 4);
+        purrMode         = std::clamp(static_cast<int>(readDword(L"PurrMode", readDword(L"PurrSound", 1))), 0, 2);
+        {
+            bool hasKeySoundVol = false, hasPurrVol = false;
+            int rawKeyVol = std::clamp(static_cast<int>(queryDword(L"KeySoundVolume", 60, hasKeySoundVol)), 0, 100);
+            int rawPurrVol = std::clamp(static_cast<int>(queryDword(L"PurrVolume", 55, hasPurrVol)), 0, 100);
+            int unifiedVol = rawKeyVol;
+            if (keySoundProfile == 0 && purrMode != 0 && hasPurrVol && (!hasKeySoundVol || rawKeyVol == 60)) {
+                unifiedVol = rawPurrVol;
+            }
+            keySoundVolume = unifiedVol;
+            purrVolume     = unifiedVol;
+        }
+        skinSwapAnimation = readDword(L"SkinSwapAnimation", 1) != 0;
         levelKeyboard    = readDword(L"LevelKeyboard", 1) != 0;
         KeyboardLayout::levelKeyboard() = levelKeyboard;
         obsCaptureMode   = std::clamp((int)readDword(L"OBSCaptureMode", 0), 0, 2);
         obsHideDesktop   = readDword(L"OBSHideDesktop", 0) != 0;
         autoHideFullscreen = readDword(L"AutoHideFullscreen", 0) != 0;
         autoHeadphonesOnMusic = readDword(L"AutoHeadphonesOnMusic", 1) != 0;
+        autoMutePurrOnMediaOrGame = readDword(L"AutoMutePurr", 1) != 0;
+        gameMode = readDword(L"GameMode", 0) != 0;
+        mouseHoldMode = static_cast<int>(kuro_ux::clampMouseHoldMode(static_cast<int>(readDword(L"MouseHoldMode", 0))));
+        sleepDelayMode = static_cast<int>(kuro_ux::clampSleepDelayMode(static_cast<int>(readDword(L"SleepDelayMode", 0))));
+        lockGazeCenter = readDword(L"LockGazeCenter", 0) != 0;
+        keyBadgeScalePct = kuro_ux::clampKeyBadgeScalePct(static_cast<int>(readDword(L"KeyBadgeScalePct", 100)));
         suppressAutoUpdatePrompt = readDword(L"SuppressAutoUpdatePrompt", 0) != 0;
         {
             wchar_t clBuf[32] = {0};
@@ -147,6 +196,18 @@ struct CatSettings {
             rotationDeg = std::clamp((float)rotTenths / 10.0f, -180.0f, 180.0f);
         }
         whiteOutline     = readDword(L"WhiteOutline", 1) != 0;
+        {
+            wchar_t ocBuf[32] = {0};
+            DWORD type = 0, sz = sizeof(ocBuf) - sizeof(wchar_t);
+            std::string raw;
+            if (RegQueryValueExW(hKey, L"OutlineColor", nullptr, &type, (LPBYTE)ocBuf, &sz) == ERROR_SUCCESS && type == REG_SZ) {
+                for (int i = 0; ocBuf[i] && i < 31; ++i) {
+                    if (ocBuf[i] <= 0x7F) raw.push_back((char)ocBuf[i]);
+                    else { raw.clear(); break; }
+                }
+            }
+            outlineColor = kuro_outline::normalizeHex(raw);
+        }
         enableAnger      = readDword(L"EnableAnger", 1) != 0;
         enableDragAnimation = readDword(L"EnableDragAnimation", 1) != 0;
         {
@@ -161,12 +222,26 @@ struct CatSettings {
         alwaysOnTop      = readDword(L"AlwaysOnTop", 1) != 0;
         runAsAdmin       = readDword(L"RunAsAdmin", 0) != 0;
         scale            = std::clamp((float)readDword(L"ScalePct", 100) / 100.0f, 0.45f, 2.50f);
-        coatTheme        = (CatCoatTheme)std::clamp((int)readDword(L"CoatTheme", 0), 0, static_cast<int>(CatCoatTheme::Tabby));
-        keyboardTheme    = (KeyboardTheme)std::clamp((int)readDword(L"KeyboardTheme", 0), 0, 2);
         keyboardForm     = (KeyboardForm)std::clamp((int)readDword(L"KeyboardForm", 0), 0, 1);
         KeyboardLayout::form() = keyboardForm;
-        eyeTheme         = (EyeColorTheme)std::clamp((int)readDword(L"EyeTheme", 0), 0, (int)EyeColorTheme::OliveGold);
         overrideSkinIris = readDword(L"OverrideSkinIris", 0) != 0;
+        {
+            const int rawCoat = static_cast<int>(readDword(L"CoatTheme", 0));
+            bool fellBackCoat = false;
+            if (rawCoat < 0 || rawCoat > 3) {
+                coatTheme = CatCoatTheme::ClassicBlack;
+                fellBackCoat = true;
+            } else {
+                coatTheme = static_cast<CatCoatTheme>(rawCoat);
+            }
+            keyboardTheme = (KeyboardTheme)std::clamp((int)readDword(L"KeyboardTheme", 0), 0, 2);
+            const int rawEye = static_cast<int>(readDword(L"EyeTheme", 0));
+            if (rawEye < 0 || rawEye > 5 || (fellBackCoat && !overrideSkinIris)) {
+                eyeTheme = EyeColorTheme::NeonChartreuse;
+            } else {
+                eyeTheme = static_cast<EyeColorTheme>(rawEye);
+            }
+        }
         {
             wchar_t buf[32] = {0};
             DWORD type = 0, sz = sizeof(buf) - sizeof(wchar_t);
@@ -229,13 +304,27 @@ struct CatSettings {
         writeDword(L"ShowKeyLegends", showKeyLegends ? 1 : 0);
         writeDword(L"FootEasterEgg", footEasterEgg ? 1 : 0);
         writeDword(L"TailEasterEgg", tailEasterEgg ? 1 : 0);
+        writeDword(L"UpstreamPurr", comparison.upstreamPurr ? 1 : 0);
+        writeDword(L"UpstreamGamepad", comparison.upstreamGamepad ? 1 : 0);
         writeDword(L"CombineControllerKeyboard", combineControllerKeyboard ? 1 : 0);
         writeDword(L"KeyboardMarquee", keyboardMarquee ? 1 : 0);
+        writeDword(L"MarqueeMode", static_cast<DWORD>(std::clamp(marqueeMode, 0, 3)));
+        writeDword(L"KeySoundProfile", static_cast<DWORD>(keySoundProfile));
+        writeDword(L"KeySoundVolume", static_cast<DWORD>(keySoundVolume));
+        writeDword(L"PurrMode", static_cast<DWORD>(purrMode));
+        writeDword(L"PurrVolume", static_cast<DWORD>(purrVolume));
+        writeDword(L"SkinSwapAnimation", skinSwapAnimation ? 1 : 0);
         writeDword(L"LevelKeyboard", levelKeyboard ? 1 : 0);
         writeDword(L"OBSCaptureMode", (DWORD)obsCaptureMode);
         writeDword(L"OBSHideDesktop", obsHideDesktop ? 1 : 0);
         writeDword(L"AutoHideFullscreen", autoHideFullscreen ? 1 : 0);
         writeDword(L"AutoHeadphonesOnMusic", autoHeadphonesOnMusic ? 1 : 0);
+        writeDword(L"AutoMutePurr", autoMutePurrOnMediaOrGame ? 1 : 0);
+        writeDword(L"GameMode", gameMode ? 1 : 0);
+        writeDword(L"MouseHoldMode", static_cast<DWORD>(static_cast<int>(kuro_ux::clampMouseHoldMode(mouseHoldMode))));
+        writeDword(L"SleepDelayMode", static_cast<DWORD>(static_cast<int>(kuro_ux::clampSleepDelayMode(sleepDelayMode))));
+        writeDword(L"LockGazeCenter", lockGazeCenter ? 1 : 0);
+        writeDword(L"KeyBadgeScalePct", static_cast<DWORD>(kuro_ux::clampKeyBadgeScalePct(keyBadgeScalePct)));
         writeDword(L"SuppressAutoUpdatePrompt", suppressAutoUpdatePrompt ? 1 : 0);
         {
             std::wstring clW(lastSeenChangelogVersion.begin(), lastSeenChangelogVersion.end());
@@ -245,6 +334,11 @@ struct CatSettings {
         writeDword(L"FlipHorizontal", flipHorizontal ? 1 : 0);
         writeDword(L"RotationTenths", (DWORD)(int)std::lround(std::clamp(rotationDeg, -180.0f, 180.0f) * 10.0f));
         writeDword(L"WhiteOutline", whiteOutline ? 1 : 0);
+        {
+            std::string norm = kuro_outline::normalizeHex(outlineColor);
+            std::wstring ocW(norm.begin(), norm.end());
+            RegSetValueExW(hKey, L"OutlineColor", 0, REG_SZ, (const BYTE*)ocW.c_str(), (DWORD)((ocW.size() + 1) * sizeof(wchar_t)));
+        }
         writeDword(L"EnableAnger", enableAnger ? 1 : 0);
         writeDword(L"EnableDragAnimation", enableDragAnimation ? 1 : 0);
         writeDword(L"Language", (DWORD)kuro_i18n::clampLanguage(language));
@@ -402,6 +496,26 @@ public:
     float tailFlickCooldown = 0.0f;
     // Keyboard marquee: normalized position (0..1) of the light head, plus its speed boost.
     float marqueePhase = 0.0f;
+    float marqueeRotationElapsed = 0.0f;
+    int marqueeRotationIndex = 0;
+    int effectiveMarqueeMode = 0;
+    // Skin-swap transition: new cat slides in, bumps heads, old cat slides out (shared/SkinSwap.hpp).
+    skinswap::Tracker skinSwap;
+    bool isSkinSwapping() const { return skinSwap.active(); }
+
+    void wakeForSkinSwap(double now = -1.0) {
+        sleepiness = 0.0f;
+        isYawning_ = false;
+        hasYawnedThisIdle_ = false;
+        yawnAmount = 0.0f;
+        dizzyTimer_ = 0.0f;
+        fastMouseDuration_ = 0.0f;
+        mouseHuntTarget_ = 0.0f;
+        lieIntensity.target = 0.0f;
+        lieIntensity.value = 0.0f;
+        lieIntensity.velocity = 0.0f;
+        lastSkinSwapWakeTime_ = (now >= 0.0) ? now : nowSeconds();
+    }
     Spring1D marqueeBoost{0.0f};
 
     Spring1D bodyShiftX{0.0f};
@@ -438,6 +552,7 @@ public:
     bool scruffStartedHoldingPen = false;
     Pt scruffPenStartNib{60.0f, 261.0f};
     float scruffPenStartAngle = -2.45f;
+    float mouseHuntTarget_ = 0.0f;
     float fastMouseDuration_ = 0.0f;
     float dizzyTimer_ = 0.0f;
     float fastTypeAccum_ = 0.0f;
@@ -532,7 +647,33 @@ public:
     bool isYawning_ = false;
     bool hasYawnedThisIdle_ = false;
 
+    // Controlled visual state overrides driven by `.kuroplugin` v1 plugins (all default to inactive/neutral).
+    float pluginOpacity = 1.0f;
+    bool pluginPrivacyCover = false;
+    int pluginPrivacyStyle = 0; // 0=none, 1=paws, 2=peek, 3=closedEyes
+    float pluginFrontPawCoverProgress = 0.0f;
+    float pluginEarFold = 0.0f;
+    int pluginMood = 0;         // 0=normal, 1=focused, 2=happy, 3=excited
+
+    void triggerPluginBounce() {
+        headOffsetY.velocity -= 130.0f;
+        bodySquash.velocity += 2.0f;
+    }
+
+    bool passwordFieldFocused = false;
+
+    void setPasswordFieldFocused(bool focused) {
+        if (focused && !passwordFieldFocused) {
+            floatingKeycaps.clear();
+            keyGlow.clear();
+            kbSparkTimer = 0.0f;
+        }
+        passwordFieldFocused = focused;
+    }
+
     float effectiveEyeClosure() const {
+        bool pwClose = passwordFieldFocused && !(pluginPrivacyCover && pluginPrivacyStyle == 2);
+        if (pwClose || (pluginPrivacyCover && pluginPrivacyStyle == 3)) return 1.0f;
         float petClose = std::max(petHeadIntensity, petBodyIntensity * 0.62f);
         float sleepClose = std::max(sleepiness * 0.92f, yawnAmount * 0.96f);
         return std::min(1.0f, std::max(blinkProgress_, std::max(petClose, sleepClose)));
@@ -540,7 +681,11 @@ public:
 
     float blinkProgress() const { return blinkProgress_; }
     float breathingOffset() const { return std::sin(time * 2.1f) * 1.6f; }
-    bool isHappyClosedEyes() const { return petHeadIntensity > 0.45f; }
+    bool isHappyClosedEyes() const {
+        bool pwClose = passwordFieldFocused && !(pluginPrivacyCover && pluginPrivacyStyle == 2);
+        bool happyMood = pluginMood == 2 && sleepiness < 0.45f && angerIntensity.value < 0.15f && dizzyIntensity.value < 0.15f;
+        return pwClose || (pluginPrivacyCover && pluginPrivacyStyle == 3) || petHeadIntensity > 0.45f || happyMood;
+    }
     bool isBlissfulSquint() const { return petBodyIntensity > 0.35f && !isHappyClosedEyes(); }
 
     void triggerKeyDown(PhysicalKey key, const CatSettings& settings, bool douniTyping = false,
@@ -638,7 +783,15 @@ public:
         sleepiness = 0.0f;
         if (isDown) {
             double now = nowSeconds();
-            if (douniSkin) {
+            const auto effUx = kuro_ux::resolveEffectiveBehavior(
+                kuro_ux::clampMouseHoldMode(settings.mouseHoldMode),
+                settings.lockGazeCenter,
+                settings.gameMode,
+                settings.autoMutePurrOnMediaOrGame,
+                false,
+                false
+            );
+            if (douniSkin && effUx.mouseHoldMode != kuro_ux::MouseHoldMode::Never) {
                 douniSlapTimer = 0.0f;
                 douniLeftRaise.target = 0.0f;
                 douniRightRaise.target = 0.0f;
@@ -695,6 +848,7 @@ public:
             sleepiness = 0.0f;
             dizzyTimer_ = 0.0f;
             fastMouseDuration_ = 0.0f;
+            mouseHuntTarget_ = 0.0f;
         } else {
             scruffDragDx_ = 0.0f;
             scruffDragDy_ = 0.0f;
@@ -796,8 +950,10 @@ public:
         engine.pollMouse(dt);
 
         double now = nowSeconds();
-        const auto& activeKeys = engine.activeKeys;
-        const auto& orderedKeys = engine.pressedOrder;
+        static const std::unordered_set<PhysicalKey> noKeys;
+        const auto& activeKeys = passwordFieldFocused ? noKeys : engine.activeKeys;
+        static const std::vector<PhysicalKey> noOrderedKeys;
+        const auto& orderedKeys = passwordFieldFocused ? noOrderedKeys : engine.pressedOrder;
 
         // 1. Petting decay & sparkles
         if (now - lastPetTime_ > 0.28) {
@@ -822,14 +978,18 @@ public:
         // 2. Sleepy idle detection (+ cute yawn right before drifting off to sleep!)
         combinedInput.update(combinesControllerKeyboard(),
             std::max(engine.lastKeyActivityTime,engine.lastMouseMoveTime),lastGamepadActivity);
-        double lastAny = std::max({engine.lastKeyActivityTime,engine.lastMouseMoveTime,lastPetTime_,lastGamepadActivity});
-        double idleSec = !settings.alwaysHunt && lastAny > 0.0 ? (now - lastAny) : 0.0;
-        if (activeKeys.empty() && idleSec > 42.0 && !isYawning_ && !hasYawnedThisIdle_) {
+        double lastAny = std::max({engine.lastKeyActivityTime,engine.lastMouseMoveTime,lastPetTime_,lastGamepadActivity,lastSkinSwapWakeTime_});
+        const kuro_ux::SleepDelayMode sleepMode = kuro_ux::clampSleepDelayMode(settings.sleepDelayMode);
+        const bool autoSleepOn = kuro_ux::sleepDelayEnabled(sleepMode);
+        const double yawnSec = kuro_ux::yawnStartSeconds(sleepMode);
+        const double sleepSec = kuro_ux::sleepStartSeconds(sleepMode);
+        double idleSec = (!settings.alwaysHunt && autoSleepOn && !isSkinSwapping() && lastAny > 0.0) ? (now - lastAny) : 0.0;
+        if (autoSleepOn && activeKeys.empty() && idleSec > yawnSec && !isYawning_ && !hasYawnedThisIdle_) {
             isYawning_ = true;
             hasYawnedThisIdle_ = true;
             yawnTimer_ = 0.0f;
         }
-        if (!activeKeys.empty() || idleSec < 5.0) {
+        if (!autoSleepOn || !activeKeys.empty() || idleSec < 5.0) {
             isYawning_ = false;
             hasYawnedThisIdle_ = false;
             yawnAmount = std::max(0.0f, yawnAmount - dt * 6.0f);
@@ -850,8 +1010,8 @@ public:
         } else {
             yawnAmount = std::max(0.0f, yawnAmount - dt * 4.0f);
         }
-        if (activeKeys.empty() && idleSec > 45.0) {
-            float targetSleep = std::min(1.0f, (float)((idleSec - 45.0) / 35.0));
+        if (autoSleepOn && activeKeys.empty() && idleSec > sleepSec) {
+            float targetSleep = std::min(1.0f, (float)((idleSec - sleepSec) / 35.0));
             sleepiness += (targetSleep - sleepiness) * dt * 1.5f;
             if (sleepiness > 0.8f) {
                 sleepZCooldown_ -= dt;
@@ -866,46 +1026,24 @@ public:
 
         // 2b. Fast Mouse Movement -> Hunting Mode (big round boba pupils + low crouch!)
         // Sustained > 10s of rapid mouse shaking -> Dizzy spiral eyes & slump beside keyboard!
+        // Keep `mouseHuntTarget_` strictly separated from `pluginMood` so typing-combo-fx (`Excited`)
+        // or other plugins can show alert pupils without ever advancing `fastMouseDuration_` / dizzy.
         float mouseSpeed = std::hypot(engine.mouseVelocity.x, engine.mouseVelocity.y);
-        if (settings.alwaysHunt) {
-            huntIntensity.target = 1.0f;
-            fastMouseDuration_ = 0.0f;
-            dizzyTimer_ = 0.0f;
-        } else if (!isScruffDragging_ && dizzyTimer_ <= 0.0f && mouseSpeed > 1500.0f && petHeadIntensity < 0.25f && petBodyIntensity < 0.25f) {
-            float boost = std::min(1.0f, (mouseSpeed - 1500.0f) / 1800.0f);
-            huntIntensity.target = std::min(1.0f, huntIntensity.target + (0.40f + boost * 1.25f) * dt);
-            sleepiness = 0.0f;
-        } else {
-            huntIntensity.target = std::max(0.0f, huntIntensity.target - dt * 1.15f);
-        }
-        huntIntensity.step(dt, 85.0f, 16.0f);
-        float hunt = std::clamp(huntIntensity.value, 0.0f, 1.0f);
-
-        if (!settings.alwaysHunt && !isScruffDragging_ && dizzyTimer_ <= 0.0f && hunt > 0.42f) {
-            fastMouseDuration_ += dt;
-            if (fastMouseDuration_ >= 10.0f) {
-                dizzyTimer_ = 6.0f;
-                fastMouseDuration_ = 0.0f;
-                huntIntensity.target = 0.0f;
-                sleepiness = 0.0f;
-            }
-        } else if (dizzyTimer_ <= 0.0f) {
-            fastMouseDuration_ = std::max(0.0f, fastMouseDuration_ - dt * 1.5f);
-        }
-        if (dizzyTimer_ > 0.0f) {
-            dizzyTimer_ = std::max(0.0f, dizzyTimer_ - dt);
-            dizzyIntensity.target = 1.0f;
-            dizzyPhase += dt * 7.5f;
-        } else if (fastMouseDuration_ > 6.8f) {
-            // Stage 2 (6.8s -> 10.0s): Pre-dizzy warning — stars appear first, then spiral eyes & upright wobble!
-            float pre = std::min(1.0f, (fastMouseDuration_ - 6.8f) / 3.2f);
-            dizzyIntensity.target = pre * 0.48f;
-            dizzyPhase += dt * 7.5f;
-        } else {
-            dizzyIntensity.target = 0.0f;
-        }
+        huntdizzy::StepResult hd = huntdizzy::step(
+            dt, mouseSpeed, settings.alwaysHunt, isScruffDragging_,
+            petHeadIntensity, petBodyIntensity,
+            pluginMood, dizzyIntensity.value, sleepiness, angerIntensity.value,
+            mouseHuntTarget_, fastMouseDuration_, dizzyTimer_
+        );
+        if (hd.wokeFromSleep) sleepiness = 0.0f;
+        dizzyIntensity.target = hd.dizzyTarget;
+        if (hd.advanceDizzyPhase) dizzyPhase += dt * 7.5f;
         dizzyIntensity.step(dt, 75.0f, 14.0f);
         float dizzy = std::clamp(dizzyIntensity.value, 0.0f, 1.0f);
+
+        huntIntensity.target = hd.huntTarget;
+        huntIntensity.step(dt, 85.0f, 16.0f);
+        float hunt = std::clamp(huntIntensity.value, 0.0f, 1.0f);
 
         if (!settings.enableDragAnimation && isScruffDragging_) {
             isScruffDragging_ = false;
@@ -1006,8 +1144,19 @@ public:
 
         // 3. Limb assignment (Left Paw, Right Paw, 3-Key Hind Foot!)
         constexpr double tapHoldWindow = 0.14;
-        bool mouseRecent = (now - engine.lastMouseMoveTime < 2.2) || engine.leftMouseDown || engine.rightMouseDown || engine.otherMouseDown;
-        bool mouseActivelyUsed = (now - engine.lastMouseMoveTime < 0.75) || engine.leftMouseDown || engine.rightMouseDown || engine.otherMouseDown;
+        lastBadgeScale_ = kuro_ux::keyBadgeScaleFactor(settings.keyBadgeScalePct);
+        const kuro_ux::EffectiveBehavior effUx = kuro_ux::resolveEffectiveBehavior(
+            kuro_ux::clampMouseHoldMode(settings.mouseHoldMode),
+            settings.lockGazeCenter,
+            settings.gameMode,
+            settings.autoMutePurrOnMediaOrGame,
+            false,
+            false);
+        bool rawMouseRecent = (now - engine.lastMouseMoveTime < 2.2) || engine.leftMouseDown || engine.rightMouseDown || engine.otherMouseDown;
+        bool rawMouseActivelyUsed = (now - engine.lastMouseMoveTime < 0.75) || engine.leftMouseDown || engine.rightMouseDown || engine.otherMouseDown;
+        auto mouseHold = kuro_ux::resolveMouseHoldActivity(effUx.mouseHoldMode, rawMouseRecent, rawMouseActivelyUsed);
+        bool mouseRecent = mouseHold.recent;
+        bool mouseActivelyUsed = mouseHold.activelyUsed;
 
         std::vector<PhysicalKey> leftCands, rightCands;
         for (PhysicalKey k : orderedKeys) {
@@ -1150,8 +1299,10 @@ public:
             douniLoafBlend.target = (!beagleSkin && wantsLoaf) ? 1.0f : 0.0f;
             douniLoafBlend.step(dt, 52.0f, 13.5f);
             bool typingNow = (douniSlapTimer > 0.04f || !activeKeys.empty());
-            bool tabletUsed = isTabletActive && (engine.leftMouseDown || mouseActivelyUsed);
-            bool wantsMouse = !isScruffDragging_ && !wantsLoaf && !typingNow && (mouseActivelyUsed || tabletUsed);
+            bool tabletUsed = isTabletActive && (engine.leftMouseDown || rawMouseActivelyUsed);
+            bool wantsMouse = !isScruffDragging_ && !wantsLoaf && !typingNow
+                && (effUx.mouseHoldMode != kuro_ux::MouseHoldMode::Never)
+                && (mouseActivelyUsed || tabletUsed);
             douniMouseBlend.target = wantsMouse ? 1.0f : 0.0f;
             douniMouseBlend.step(dt, wantsMouse ? 280.0f : 460.0f, wantsMouse ? 22.0f : 28.0f);
             // Keep tablet ink trail alive for Xiao Douni when drawing on the hand-drawn comic tablet!
@@ -1269,6 +1420,16 @@ public:
             marqueeBoost.target = std::clamp(((float)activeKeys.size() - 2.0f) / 5.0f, 0.0f, 1.0f);
             marqueeBoost.step(dt, 90.0f, 20.0f);
             marqueePhase = std::fmod(marqueePhase + dt * (0.42f + 0.40f * marqueeBoost.value), 1.0f);
+            if (settings.marqueeMode == 3) {
+                marqueeRotationElapsed += dt;
+                if (marqueeRotationElapsed >= 10.0f) {
+                    marqueeRotationElapsed -= 10.0f;
+                    marqueeRotationIndex = (marqueeRotationIndex + 1) % 3;
+                }
+                effectiveMarqueeMode = marqueeRotationIndex;
+            } else {
+                effectiveMarqueeMode = std::clamp(settings.marqueeMode, 0, 2);
+            }
         }
         PhysicalKey tailKey = PhysicalKey::None;
         if (tailTyping.target > 0.0f) {
@@ -1315,9 +1476,16 @@ public:
         bodySquash.target = 1.0f - hunt * 0.11f + scruff * 0.16f;
         headOffsetY.target = ((leftPawTyping || rightPawTyping) ? 3.5f : (sleepiness * 5.0f * (1.0f - classicSleepBlend) + hunt * 10.5f))
             - scruff * 10.0f;
-        earFold.target = std::max(petHeadIntensity * 0.7f, petBodyIntensity * 0.45f) + sleepiness * 0.25f * (1.0f - 0.45f * classicSleepBlend) - hunt * 0.18f
+        earFold.target = std::max(std::max(petHeadIntensity * 0.7f, petBodyIntensity * 0.45f), pluginEarFold) + sleepiness * 0.25f * (1.0f - 0.45f * classicSleepBlend) - hunt * 0.18f
             + scruff * 0.35f + anger * 0.45f + dizzy * 0.35f;
         earTwitch.target = 0.0f;
+
+        bool wantCoverPaws = pluginPrivacyCover && (pluginPrivacyStyle == 1 || pluginPrivacyStyle == 2);
+        float coverTarget = wantCoverPaws ? 1.0f : 0.0f;
+        if (pluginFrontPawCoverProgress != coverTarget) {
+            pluginFrontPawCoverProgress += (coverTarget - pluginFrontPawCoverProgress) * std::min(1.0f, dt * 8.5f);
+            if (std::fabs(pluginFrontPawCoverProgress - coverTarget) < 0.004f) pluginFrontPawCoverProgress = coverTarget;
+        }
 
         bodyShiftX.step(dt, 140.0f, 18.0f);
         bodyTilt.step(dt, 140.0f, 18.0f);
@@ -1357,7 +1525,10 @@ public:
         float cursorNY = curMag > 0.001f ? (curDy / curMag) * clampedCur : 0.0f;
 
         float lookX = cursorNX, lookY = cursorNY;
-        if (typingRecently && !mouseMovedRecently && hasLastTypedPoint_) {
+        if (effUx.lockGazeCenter) {
+            lookX = 0.0f;
+            lookY = 0.0f;
+        } else if (typingRecently && !mouseMovedRecently && hasLastTypedPoint_) {
             lookX = std::clamp((lastTypedPoint_.x - eyeOrigin.x) / 95.0f, -0.85f, 0.85f);
             lookY = std::clamp((lastTypedPoint_.y - eyeOrigin.y) / 125.0f, -0.3f, 0.92f);
         } else if (typingRecently && mouseMovedRecently && hasLastTypedPoint_) {
@@ -1381,7 +1552,12 @@ public:
         float musicNod = std::fabs(std::sin(musicPhase)) * 0.14f * musicRhythm;
         float musicSway = std::sin(musicPhase * 0.5f) * 0.068f * musicRhythm;
 
-        if (usesGamepadPaws()) {
+        if (effUx.lockGazeCenter) {
+            lookX = 0.0f;
+            lookY = 0.0f;
+            headYaw.target = 0.0f;
+            headPitch.target = (sleepiness > 0.45f) ? (0.45f * sleepiness * (1.0f - 0.35f * classicSleepBlend)) : musicNod;
+        } else if (usesGamepadPaws()) {
             lookX = gamepad.x*0.34f;
             lookY = 0.23f+gamepad.y*0.21f;
             headYaw.target = lookX;
@@ -1480,6 +1656,7 @@ private:
 
     float petStrokeAccum_ = 0.0f;
     double lastPetTime_ = 0.0;
+    double lastSkinSwapWakeTime_ = 0.0;
     bool isCurrentlyPetting_ = false;
     float petSparkleCooldown_ = 0.0f;
     float sleepZCooldown_ = 0.0f;
@@ -1493,6 +1670,7 @@ private:
 
     int badgeCascade_ = 0;
     double lastBadgeTime_ = 0.0;
+    float lastBadgeScale_ = 1.0f;
 
     static float randRange(float a, float b) {
         static thread_local std::mt19937 rng{ std::random_device{}() };
@@ -1506,10 +1684,11 @@ private:
         else badgeCascade_ = 0;
         lastBadgeTime_ = now;
 
+        const float spreadMul = std::max(1.0f, lastBadgeScale_);
         static const float spread[6] = { -10.0f, 14.0f, -22.0f, 26.0f, 2.0f, 36.0f };
-        float dx = spread[badgeCascade_] + randRange(-3.0f, 3.0f);
-        float startX = std::clamp(pt.x + dx * 0.45f, 55.0f, 315.0f);
-        float startY = pt.y - 26.0f - (float)(badgeCascade_ % 2) * 8.0f;
+        float dx = spread[badgeCascade_] * spreadMul + randRange(-3.0f, 3.0f);
+        float startX = std::clamp(pt.x + dx * 0.45f, 36.0f, 324.0f);
+        float startY = pt.y - 26.0f - (float)(badgeCascade_ % 2) * (8.0f * spreadMul);
 
         floatingKeycaps.push_back({
             label,

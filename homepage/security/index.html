@@ -1,0 +1,160 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>安全声明、GitHub 开源构建溯源与 SHA-256 校验 | KuroCat 官网</title>
+  <meta name="description" content="KuroCat（kurocat.cc）官方安全声明与开源构建溯源：GitHub Actions 公开编译、v1.9.2 SHA-256 校验、Windows 11 Smart App Control / SmartScreen 与 macOS Gatekeeper 误报放行指南。" />
+  <meta name="robots" content="index, follow, max-image-preview:large, max-snippet:-1" />
+  <link rel="canonical" href="https://kurocat.cc/security/" />
+  <link rel="alternate" hreflang="zh" href="https://kurocat.cc/security/" />
+  <link rel="alternate" hreflang="zh-CN" href="https://kurocat.cc/security/" />
+  <link rel="alternate" hreflang="zh-Hans" href="https://kurocat.cc/security/" />
+  <link rel="alternate" hreflang="en" href="https://kurocat.cc/en/security/" />
+  <link rel="alternate" hreflang="x-default" href="https://kurocat.cc/en/security/" />
+  <link rel="alternate" type="text/plain" href="/llms.txt" title="LLMs.txt" />
+  <link rel="alternate" type="text/plain" href="/llms-full.txt" title="LLMs Full Documentation" />
+  <link rel="icon" href="/favicon.ico" sizes="any" />
+  <script type="application/ld+json">
+  {
+    "@context": "https://schema.org",
+    "@graph": [
+      {
+        "@type": "Organization",
+        "@id": "https://kurocat.cc/#organization",
+        "name": "KuroCat",
+        "alternateName": ["KuroCat 官网", "KuroCat Official Website", "kurocat.cc"],
+        "url": "https://kurocat.cc/",
+        "logo": "https://kurocat.cc/assets/favicon-192.png",
+        "sameAs": [
+          "https://kurocat.cc/",
+          "https://workshop.kurocat.cc/",
+          "https://github.com/chanke17/KuroCat",
+          "https://github.com/chanke17/KuroCat-Workshop",
+          "https://github.com/chanke17/homebrew-tap",
+          "https://x.com/ChankeDoki"
+        ]
+      },
+      {
+        "@type": "SoftwareApplication",
+        "@id": "https://kurocat.cc/#software",
+        "name": "KuroCat",
+        "softwareVersion": "1.9.2",
+        "dateModified": "2026-12-22",
+        "applicationCategory": "UtilitiesApplication",
+        "operatingSystem": "macOS 11+, Windows 7 SP1–11, Linux, UnionTech UOS 20, Kylin V10",
+        "license": "https://opensource.org/licenses/MIT",
+        "isAccessibleForFree": true,
+        "url": "https://kurocat.cc/",
+        "downloadUrl": "https://kurocat.cc/download/",
+        "codeRepository": "https://github.com/chanke17/KuroCat",
+        "publisher": { "@id": "https://kurocat.cc/#organization" },
+        "sameAs": [
+          "https://kurocat.cc/",
+          "https://workshop.kurocat.cc/",
+          "https://github.com/chanke17/KuroCat",
+          "https://github.com/chanke17/KuroCat-Workshop",
+          "https://github.com/chanke17/homebrew-tap",
+          "https://x.com/ChankeDoki"
+        ]
+      },
+      {
+        "@type": "FAQPage",
+        "mainEntity": [
+          {
+            "@type": "Question",
+            "name": "kurocat.cc 是官方安全网站吗？为什么 Gridinsoft 等扫描器曾提示风险？",
+            "acceptedAnswer": { "@type": "Answer", "text": "是的，kurocat.cc（京ICP备2025127017号-4）是 chanke17/KuroCat 的唯一官方网站与国内高速镜像。kurocat.cc 于 2026-11-25 注册，5 天后因新域名直链分发未商业 EV 签名的原生 Windows .exe（含桌宠必需的本地键鼠动画钩子），触发了 Gridinsoft 自动化新域名模板误报。所有输入均仅在本地内存处理，零按键上传。" }
+          },
+          {
+            "@type": "Question",
+            "name": "kurocat.cc（chanke17/KuroCat）与 kurocat.org（qianyiai/KuroCat）是什么关系？",
+            "acceptedAnswer": { "@type": "Answer", "text": "两者是完全独立、互不隶属的两个同名开源桌宠项目。chanke17/KuroCat（kurocat.cc）采用纯原生 Swift / Win32 C++17 / GTK3 实现（~1.7 MB），与 Rust/Tauri 架构的 kurocat.org 无任何关联，绝非仿冒站。" }
+          },
+          {
+            "@type": "Question",
+            "name": "如何校验从 kurocat.cc 下载的安装包与 GitHub Releases 官方构建完全一致？",
+            "acceptedAnswer": { "@type": "Answer", "text": "kurocat.cc/download/ 的所有安装包均由 GitHub Actions 公开编译，可核对页面公布的 SHA-256 哈希值与 github.com/chanke17/KuroCat/releases/latest 的 SHA256SUMS.txt 是否字节级一致。" }
+          },
+          {
+            "@type": "Question",
+            "name": "Windows 11 智能应用控制（Smart App Control）、SmartScreen 或 macOS Gatekeeper 拦截 KuroCat 怎么处理？",
+            "acceptedAnswer": { "@type": "Answer", "text": "因个人开源软件尚未完成商业 EV 签名（正申请 SignPath Foundation 免费开源签名），新版发布初期可能触发 SmartScreen、Defender 启发式或 macOS Gatekeeper 提示。先在终端核对 SHA-256 一致：Windows PowerShell 运行 Get-FileHash .\\KuroCat-Windows-x64.exe -Algorithm SHA256 后于 SmartScreen 点「更多信息 → 仍要运行」；若 Windows 11 强制开启了智能应用控制（Smart App Control）禁止未签名可执行文件，可按仓库 README 使用 MinGW/MSVC 本机编译 MIT 源码；macOS 右键打开并在「输入监控」勾选即可。" }
+          }
+        ]
+      },
+      {
+        "@type": "BreadcrumbList",
+        "itemListElement": [
+          { "@type": "ListItem", "position": 1, "name": "KuroCat 官网", "item": "https://kurocat.cc/" },
+          { "@type": "ListItem", "position": 2, "name": "安全声明与 SHA-256 溯源", "item": "https://kurocat.cc/security/" }
+        ]
+      }
+    ]
+  }
+  </script>
+  <style>
+    body { font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif; background: #fbf8f3; color: #2b2623; margin: 0; padding: 32px 20px; line-height: 1.7; }
+    main { max-width: 860px; margin: 0 auto; }
+    nav { font-size: 14px; margin-bottom: 20px; }
+    nav a { color: #6e655f; text-decoration: none; margin-right: 14px; }
+    h1 { font-size: 28px; margin-bottom: 8px; }
+    .box { background: #fff; border: 1px solid #e7dfd5; border-radius: 12px; padding: 20px 24px; margin: 16px 0; }
+    .trust-badges { display: flex; flex-wrap: wrap; gap: 8px; margin: 12px 0 18px; }
+    .badge { display: inline-flex; align-items: center; gap: 6px; padding: 5px 12px; border-radius: 999px; font-size: 13px; font-weight: 600; background: #eef7df; color: #244a14; border: 1px solid #c9e2a4; text-decoration: none; }
+    .badge-icp { background: #fff; color: #2b2623; border: 1px solid #e7dfd5; }
+    table { width: 100%; border-collapse: collapse; font-size: 13px; }
+    th, td { padding: 8px 10px; border-bottom: 1px solid #efe9e0; text-align: left; word-break: break-all; }
+    th { background: #f6f1ea; }
+    code { background: #f3ede4; padding: 2px 6px; border-radius: 4px; font-size: 12px; }
+    footer { margin-top: 32px; padding-top: 16px; border-top: 1px solid #e7dfd5; font-size: 13px; color: #6e655f; }
+    footer a { color: #2b2623; text-decoration: none; }
+    footer a:hover { text-decoration: underline; }
+  </style>
+</head>
+<body>
+  <main>
+    <nav aria-label="面包屑导航"><a href="/">KuroCat 官网</a><a href="/download/">下载中心</a><a href="/macos-guide/">macOS 指南</a><a href="/linux-uos-guide/">Linux / UOS</a><a href="/skins-and-plugins/">皮肤与插件</a><a href="/changelog/">更新日志</a><a href="/obs-guide/">OBS 指南</a><a href="/en/security/" hreflang="en">English</a></nav>
+    <h1>安全声明、GitHub 开源构建溯源与 SHA-256 校验</h1>
+    <div class="trust-badges" aria-label="官方认证标识">
+      <a class="badge" href="https://github.com/chanke17/KuroCat" target="_blank" rel="noopener">✓ GitHub Verified 官方域名：kurocat.cc</a>
+      <a class="badge badge-icp" href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">✓ 工信部 ICP 备案：京ICP备2025127017号-4</a>
+    </div>
+    <div class="box">
+      <h2>1. kurocat.cc 是官方安全网站吗？为什么曾有扫描器误报？</h2>
+      <p><strong>是的。</strong><code>https://kurocat.cc/</code>（工信部备案：<code>京ICP备2025127017号-4</code>，已绑定 GitHub 官方仓主页）与 <code>https://workshop.kurocat.cc/</code> 是开源项目 <a href="https://github.com/chanke17/KuroCat">github.com/chanke17/KuroCat</a> 的<strong>唯一官方网站与国内高速镜像</strong>。请认准正规备案域名，谨防无备案仿冒下载站（如 <code>kurocat.net</code> 等非官方站点）。</p>
+      <p><code>kurocat.cc</code> 于 <code>2026-11-25</code> 注册，5 天后（<code>2026-11-30</code>）因新 `.cc` 域名直链分发未商业 EV 签名的原生 Windows <code>.exe</code>（含桌宠必需的本地键鼠动画钩子 <code>SetWindowsHookEx</code> / <code>Raw Input</code>），触发了 Gridinsoft 自动化爬虫的启发式新域名误报。所有输入均仅在本地内存处理，零按键上传、密码框自动闭眼。</p>
+    </div>
+    <div class="box">
+      <h2>2. kurocat.cc 与 kurocat.org 是什么关系？</h2>
+      <p><strong>完全独立、互不隶属。</strong><code>chanke17/KuroCat</code>（<code>kurocat.cc</code>）采用纯原生 Swift / Win32 C++17 / GTK3 实现（~1.7 MB），与 Rust/Tauri 架构的 <code>qianyiai/KuroCat</code>（<code>kurocat.org</code>）是两个毫无关系的同名开源项目，<code>kurocat.cc</code> 绝非仿冒站。</p>
+    </div>
+    <div class="box">
+      <h2>3. v1.9.2 官方构建 SHA-256 校验对照（与 GitHub Releases 一致）</h2>
+      <table>
+        <thead><tr><th>安装包</th><th>字节数</th><th>官方 SHA-256</th></tr></thead>
+        <tbody>
+          <tr><td><code>KuroCat-macOS-universal.zip</code></td><td>2,162,107</td><td><code>99433e7f128f083beffeaa76cdf02911048f499426afbb371113f99e913e46f6</code></td></tr>
+          <tr><td><code>KuroCat-Windows-x64.exe</code></td><td>1,724,928</td><td><code>3348fd08e38124f2756b216e1053a632ca71bd1b2011d3cfd255ff7a457ca64c</code></td></tr>
+          <tr><td><code>KuroCat-Windows-x64.zip</code></td><td>851,273</td><td><code>e9037cac27ea842095c190e26e50abe3721af5797695d18fa9e22f050fcaa42a</code></td></tr>
+          <tr><td><code>KuroCat-Linux-amd64.deb</code></td><td>511,096</td><td><code>8467e8e33a25c9e708866604a916736274097600a5c102009b3b19eb96597119</code></td></tr>
+          <tr><td><code>KuroCat-Linux-x86_64.tar.gz</code></td><td>629,226</td><td><code>95220220a65d82f4f0646a5a2aee01ac7e1d9aa790e82ea0f111097e5ec524f3</code></td></tr>
+          <tr><td><code>KuroCat-Linux-arm64.deb</code></td><td>446,820</td><td><code>7ec1abc4cc6d2784a19166d03bf31524060ea21b70dde58b3048005f2e8c3e06</code></td></tr>
+          <tr><td><code>KuroCat-Linux-arm64.tar.gz</code></td><td>582,265</td><td><code>7a9bd02b3f910ac00e538049652857e584a6f5e10a16df38661af8e8a05488e3</code></td></tr>
+        </tbody>
+      </table>
+    </div>
+    <div class="box" id="false-positives">
+      <h2>4. Windows 11 智能应用控制（Smart App Control）/ SmartScreen 与 macOS Gatekeeper 误报说明</h2>
+      <p>KuroCat 是个人维护的 <strong>MIT 开源免费</strong>纯原生桌面端，目前正申请 <a href="https://github.com/chanke17/KuroCat/blob/main/docs/CODE_SIGNING_POLICY.md" target="_blank" rel="noopener">SignPath Foundation 免费开源代码签名</a>。在证书正式生效前，新发布的未签名原生二进制文件（且需要本地键鼠动画钩子）可能触发系统安全拦截：</p>
+      <ul>
+        <li><strong>Windows SmartScreen / Microsoft Defender 误报</strong>：先打开 PowerShell 运行 <code>Get-FileHash .\KuroCat-Windows-x64.exe -Algorithm SHA256</code>，确认输出与上表及 <a href="https://github.com/chanke17/KuroCat/releases/tag/v1.9.2" target="_blank" rel="noopener">GitHub Releases SHA256SUMS.txt</a> 完全一致，随后在 SmartScreen 弹窗点「<strong>更多信息 → 仍要运行</strong>」。</li>
+        <li><strong>Windows 11 智能应用控制（Smart App Control）拦截</strong>：新装 Windows 11 开启 SAC 强制模式时，系统会阻止所有无商业签名的开源单文件 <code>.exe</code>。除了等待 SignPath 正式签名版本外，也可直接拉取 <a href="https://github.com/chanke17/KuroCat" target="_blank" rel="noopener">GitHub MIT 源码</a> 在本机通过 MinGW/MSVC 编译（单文件仅 ~1.53 MB），零网络请求、全代码可审计。</li>
+        <li><strong>macOS Gatekeeper（无法验证开发者）</strong>：先用 <code>shasum -a 256 KuroCat-macOS-universal.zip</code> 核对哈希，再将 <code>KuroCat.app</code> 移入「应用程序」，首次右键点「打开」（macOS 15 Sequoia 可在「系统设置 → 隐私与安全性」底部点「仍要打开」），完整步骤见 <a href="/macos-guide/">macOS 安装与权限配置指南</a>。</li>
+        <li><strong>Linux / 统信 UOS 校验</strong>：终端执行 <code>sha256sum KuroCat-Linux-amd64.deb</code>（或 <code>arm64</code> / <code>.tar.gz</code>）比对上表，安装排障见 <a href="/linux-uos-guide/">Linux / 统信 UOS 排障指南</a>。</li>
+      </ul>
+    </div>
+    <footer><a href="/">KuroCat 官网</a> · <a href="/download/">国内高速下载</a> · <a href="/macos-guide/">macOS 指南</a> · <a href="/linux-uos-guide/">Linux / UOS 指南</a> · <a href="/skins-and-plugins/">皮肤与插件指南</a> · <a href="/changelog/">更新日志</a> · <a href="/obs-guide/">OBS 指南</a> · <a href="https://workshop.kurocat.cc/">皮肤工坊</a> · <a href="https://beian.miit.gov.cn/" target="_blank" rel="noopener noreferrer">京ICP备2025127017号-4</a></footer>
+  </main>
+</body>
+</html>
