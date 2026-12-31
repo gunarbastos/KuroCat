@@ -21,6 +21,19 @@ int main(int argc, char** argv) {
     gtk_init(&argc, &argv);
     LinuxApp app;
     g_app = &app;
+    auto checkDefaults = [](const ImplementationComparison& c) {
+        assert(c.purrSelection() == 2 && c.upstreamCursor);
+        assert(!c.upstreamReconnect && !c.upstreamGamepad && !c.upstreamTray && !c.upstreamPosition);
+    };
+    checkDefaults(app.settings.comparison);
+    // A pre-comparison profile has no implementation keys. Keep its sound preferences.
+    const auto dir = CatSettings::configPath();
+    g_mkdir_with_parents(dir.c_str(), 0700);
+    std::ofstream(dir + "/config.ini") << "purrSound=0\nkeySoundVolume=18\n";
+    CatSettings upgraded;
+    upgraded.load();
+    checkDefaults(upgraded.comparison);
+    assert(!upgraded.purrSound && upgraded.keySoundVolume == 18);
     app.settings.language = kuro_i18n::LANG_EN;
     kuro_i18n::currentLanguage() = app.settings.language;
     app.settings.keyboardForm = KeyboardForm::Advantage360;
@@ -52,7 +65,7 @@ int main(int argc, char** argv) {
         assert(gtk_combo_box_get_active(GTK_COMBO_BOX(app.setPurrCombo)) == ((mask & 1) ? 2 : 1));
     };
     app.settings.save();
-    verify(0);
+    verify(2, true);
     auto* stack = gtk_widget_get_ancestor(controls.front().first, GTK_TYPE_STACK);
     gtk_stack_set_visible_child_name(GTK_STACK(stack), "comparison");
     for (int i = 0; i < 10; ++i) {
@@ -65,6 +78,13 @@ int main(int argc, char** argv) {
         assert(pixels && gdk_pixbuf_save(pixels, argv[1], "png", nullptr, nullptr));
         g_object_unref(pixels);
     }
+    auto click = [&](const char* name) {
+        GtkWidget* button = findButton(stack, name);
+        assert(button);
+        gtk_button_clicked(GTK_BUTTON(button));
+    };
+    click("Reset to Fork");
+    verify(0);
     for (size_t i = 0; i < controls.size(); ++i) {
         gtk_combo_box_set_active(GTK_COMBO_BOX(controls[i].first), 1);
         verify(1 << i);
@@ -100,11 +120,6 @@ int main(int argc, char** argv) {
     showSettingsWindow();
     verify(0, true);
     stack = gtk_widget_get_ancestor(controls.front().first, GTK_TYPE_STACK);
-    auto click = [&](const char* name) {
-        GtkWidget* button = findButton(stack, name);
-        assert(button);
-        gtk_button_clicked(GTK_BUTTON(button));
-    };
     click("Preview purr");
     assert(app.purrPreviewUntil > nowSeconds());
     click("Reset to Fork");
@@ -129,9 +144,19 @@ int main(int argc, char** argv) {
     assert(!gtk_widget_get_sensitive(app.previewPurrButton));
     click("Reset to Upstream");
     assert(gtk_widget_get_sensitive(app.previewPurrButton));
+    click("Restore defaults");
+    checkDefaults(app.settings.comparison);
+    assert(!gtk_widget_get_sensitive(app.previewPurrButton));
+    assert(!app.settings.purrSound && app.settings.keySoundVolume == 35);
     click("Reset to Fork");
     assert(!gtk_widget_get_sensitive(app.previewPurrButton));
+    click("Restore defaults");
+    CatSettings restored;
+    restored.load();
+    checkDefaults(restored.comparison);
+    assert(!restored.purrSound && restored.keyboardForm == KeyboardForm::Advantage360);
+    assert(restored.virtualDesktopId == "test-desktop" && restored.combineControllerKeyboard);
     gtk_widget_destroy(app.settingsWindow);
     g_app = nullptr;
-    std::puts("PASS: 96 GTK combinations, both resets, reload and unrelated preferences");
+    std::puts("PASS: 96 GTK combinations, defaults, upgrade, resets, reload and unrelated preferences");
 }

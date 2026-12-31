@@ -1,4 +1,4 @@
-**Fork comparison build · v1.10.0** — [Try the build and compare implementations](docs/comparison.md).
+**KuroCat fork · based on v1.10.0** — [Defaults and implementation comparison](docs/comparison.md).
 
 <p align="center">
 

@@ -4221,6 +4221,7 @@ enum CtrlId : int {
     ID_COMPARE_GAMEPAD,
     ID_RESET_FORK,
     ID_RESET_UPSTREAM,
+    ID_COMPARE_DEFAULTS,
     ID_PREVIEW_PURR,
     ID_CHK_COMBINE_CONTROLLER,
     ID_HEADER_SUB
@@ -5148,6 +5149,9 @@ LRESULT CALLBACK settingsWndProc(HWND hwnd, UINT msg, WPARAM wParam, LPARAM lPar
                         app->settings.saveToRegistry();
                         app->forceRedraw = true;
                         break;
+                    case ID_COMPARE_DEFAULTS:
+                        applyComparison(*app, ImplementationComparison{});
+                        break;
                     case ID_RESET_FORK:
                     case ID_RESET_UPSTREAM: {
                         ImplementationComparison next;
@@ -5732,11 +5736,12 @@ void showSettingsWindow(AppState& app) {
         };
         choice(ID_COMPARE_PURR, tr(L"呼噜声", L"Purring", L"Мурлыканье"), 128);
         choice(ID_COMPARE_GAMEPAD, tr(L"手柄选择", L"Gamepad selection", L"Выбор геймпада"), 174);
-        addTabCtrl(3, L"BUTTON", tr(L"全部用分支", L"Reset to Fork", L"Всё Fork"), BS_PUSHBUTTON | WS_TABSTOP, 36, 232, 138, 30, ID_RESET_FORK);
-        addTabCtrl(3, L"BUTTON", tr(L"全部用上游", L"Reset to Upstream", L"Всё Upstream"), BS_PUSHBUTTON | WS_TABSTOP, 181, 232, 156, 30, ID_RESET_UPSTREAM);
-        addTabCtrl(3, L"BUTTON", tr(L"试听呼噜声", L"Preview purr", L"Прослушать"), BS_PUSHBUTTON | WS_TABSTOP, 344, 232, 136, 30, ID_PREVIEW_PURR);
+        addTabCtrl(3, L"BUTTON", tr(L"全部用分支", L"Reset to Fork", L"Всё Fork"), BS_PUSHBUTTON | WS_TABSTOP, 36, 232, 218, 30, ID_RESET_FORK);
+        addTabCtrl(3, L"BUTTON", tr(L"全部用上游", L"Reset to Upstream", L"Всё Upstream"), BS_PUSHBUTTON | WS_TABSTOP, 262, 232, 218, 30, ID_RESET_UPSTREAM);
+        addTabCtrl(3, L"BUTTON", tr(L"恢复默认", L"Restore defaults", L"По умолчанию"), BS_PUSHBUTTON | WS_TABSTOP, 36, 270, 218, 30, ID_COMPARE_DEFAULTS);
+        addTabCtrl(3, L"BUTTON", tr(L"试听呼噜声", L"Preview purr", L"Прослушать"), BS_PUSHBUTTON | WS_TABSTOP, 262, 270, 218, 30, ID_PREVIEW_PURR);
         addTabCtrl(3, L"BUTTON", tr(L"组合手柄与键盘", L"Combine Controller and Keyboard", L"Совмещать геймпад и клавиатуру"),
-                   BS_AUTOCHECKBOX | WS_TABSTOP, 36, 292, 444, 22, ID_CHK_COMBINE_CONTROLLER);
+                   BS_AUTOCHECKBOX | WS_TABSTOP, 36, 324, 444, 22, ID_CHK_COMBINE_CONTROLLER);
     }
 
     // Bottom Clean Action Bar (Website, Workshop, GitHub, Skins Dir + Import Skin...)

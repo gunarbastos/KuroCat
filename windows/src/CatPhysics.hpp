@@ -149,7 +149,7 @@ struct CatSettings {
         showKeyLegends   = readDword(L"ShowKeyLegends", 1) != 0;
         footEasterEgg    = readDword(L"FootEasterEgg", 1) != 0;
         tailEasterEgg    = readDword(L"TailEasterEgg", 1) != 0;
-        comparison.forkPurrPauses = readDword(L"ForkPurrPauses", 0) == 1;
+        comparison.forkPurrPauses = readDword(L"ForkPurrPauses", ImplementationComparison{}.forkPurrPauses) == 1;
         comparison.upstreamPurr = readDword(L"UpstreamPurr", 0) == 1;
         comparison.upstreamGamepad = readDword(L"UpstreamGamepad", 0) == 1;
         combineControllerKeyboard = readDword(L"CombineControllerKeyboard", 0) != 0;

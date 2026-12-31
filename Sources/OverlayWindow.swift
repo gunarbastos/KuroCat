@@ -2759,12 +2759,13 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
             }
             let actions = [tr("全部用分支", "Reset to Fork", "Всё Fork"),
                            tr("全部用上游", "Reset to Upstream", "Всё Upstream"),
-                           tr("试听呼噜声", "Preview purr", "Прослушать")]
-            let width = (cardW - 32) / 3
+                           tr("试听呼噜声", "Preview purr", "Прослушать"),
+                           tr("恢复默认", "Restore defaults", "По умолчанию")]
+            let width = (cardW - 32) / 2
             for (i, title) in actions.enumerated() {
                 let button = NSButton(title: title, target: self, action: #selector(onComparisonAction(_:)))
                 button.tag = i
-                button.frame = NSRect(x: 16 + CGFloat(i) * width, y: 128, width: width, height: 32)
+                button.frame = NSRect(x: 16 + CGFloat(i % 2) * width, y: 112 + CGFloat(i / 2) * 34, width: width, height: 32)
                 card.addSubview(button)
             }
             card.addSubview(makeLabel(tr("组合手柄与键盘", "Combine Controller and Keyboard", "Совмещать геймпад и клавиатуру"),
@@ -3058,8 +3059,9 @@ final class SettingsWindowController: NSWindowController, NSWindowDelegate {
         if sender.tag == 2 { onPreviewPurr?(); return }
         let upstream = sender.tag == 1
         CatSettings.shared.upstreamGamepad = upstream
-        if CatSettings.shared.purrSelection != sender.tag {
-            CatSettings.shared.purrSelection = sender.tag
+        let purr = sender.tag == 3 ? 2 : sender.tag
+        if CatSettings.shared.purrSelection != purr {
+            CatSettings.shared.purrSelection = purr
             onPurrChanged?()
         }
         onSettingsChanged?()

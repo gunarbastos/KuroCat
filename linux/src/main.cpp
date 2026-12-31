@@ -3699,7 +3699,12 @@ static void showSettingsWindow() {
                   "KWin", "GTK");
         app.trayStatus = leftLabel("");
         gtk_grid_attach(GTK_GRID(g), leftLabel(tr("当前托盘", "Active tray", "Текущий лоток")), 0, r, 1, 1);
-        gtk_grid_attach(GTK_GRID(g), app.trayStatus, 1, r++, 2, 1);
+        gtk_grid_attach(GTK_GRID(g), app.trayStatus, 1, r, 1, 1);
+        auto* defaults = gtk_button_new_with_label(tr("恢复默认", "Restore defaults", "По умолчанию"));
+        g_signal_connect(defaults, "clicked", G_CALLBACK(+[](GtkButton*, gpointer) {
+            applyComparison(*g_app, ImplementationComparison{});
+        }), nullptr);
+        gtk_grid_attach(GTK_GRID(g), defaults, 2, r++, 1, 1);
         auto* actions = gtk_box_new(GTK_ORIENTATION_HORIZONTAL, 6);
         for (int i = 0; i < 2; ++i) {
             auto* btn = gtk_button_new_with_label(i ? tr("全部用上游", "Reset to Upstream", "Всё Upstream")
